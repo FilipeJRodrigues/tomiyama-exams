@@ -16,6 +16,13 @@ sempre consistente; ``lag_eventual_reads`` (``conftest.py``) faz a tabela
 responder como uma réplica uma gravação atrás às leituras sem
 ``ConsistentRead`` e registra os parâmetros de cada ``GetItem``.
 
+Adaptado no #198 (decisão do responsável, 2026-11-30): o ``PUT /events/{id}``
+não encerra mais evento aberto com exame em andamento (RN016). A ficha logo
+depois de encerrar passa a ter o exame decidido antes do encerramento, que
+continua pela rota; a marcação logo depois de reabrir parte de um evento
+encerrado com o exame em andamento, que agora só existe como dado de antes do
+#198, gravado direto na tabela. A reabertura continua pela rota.
+
 Issue: #64
 """
 
@@ -29,17 +36,21 @@ from conftest import EXAMINER, api_event, belt_id, lag_eventual_reads, make_stud
 from domain import dates
 from domain.events import EventStatus, ExamEvent
 from domain.requirements import Requirement, RequirementKind
+from domain.settings import AcademySettings
+from domain.users import ADMIN_GROUP, User
 from handlers import events as event_handlers
 from handlers import exams as exam_handlers
 from repository import events as event_repo
 from repository import requirements as requirement_repo
+from repository import settings as settings_repo
 from repository import students as student_repo
-from repository.tables import EVENTS_TABLE_ENV
+from repository.tables import EVENTS_TABLE_ENV, table
 
 EVENT_DATE = "2027-03-20"
 NOW = "2026-11-01T12:00:00+00:00"
 STUDENT_ID = "student-1"
 REQUIREMENT_ID = "t1"
+SENSEI = User(sub="sensei-1", email="sensei@example.com", groups=frozenset({ADMIN_GROUP}))
 
 
 @pytest.fixture(autouse=True)
@@ -74,8 +85,45 @@ def _create_event_via_api() -> str:
     return response_json(response)["id"]
 
 
+def _close_as_before_198(event_id: str) -> None:
+    """Encerra o evento direto na tabela, como o ``PUT /events/{id}`` permitia até o #198.
+
+    Desde o #198 um evento aberto com exame em andamento não é encerrado pela
+    rota (RN016); os encerrados assim antes dele continuam nos dados.
+    """
+    table(EVENTS_TABLE_ENV).update_item(
+        Key={"id": event_id},
+        UpdateExpression="SET #status = :closed",
+        ExpressionAttributeNames={"#status": "status"},
+        ExpressionAttributeValues={":closed": EventStatus.CLOSED.value},
+    )
+
+
+def _decide_failed(event_id: str) -> None:
+    """O sensei reprova o exame do aluno: ele deixa de estar em andamento (RN008)."""
+    settings_repo.save_settings(
+        AcademySettings(
+            academy_name="Associação Tomiyama de Judô",
+            sensei_user_id=SENSEI.sub,
+            certificate_city="Araraquara",
+            updated_at=NOW,
+        )
+    )
+    response = exam_handlers.decide_exam(
+        api_event(
+            SENSEI, path={"id": event_id, "student_id": STUDENT_ID}, body={"result": "FAILED"}
+        ),
+        None,
+    )
+    assert response["statusCode"] == 200, response["body"]
+
+
 def _event_with_exam(status: EventStatus) -> str:
-    """Evento já existente com a presença do aluno confirmada, na situação pedida."""
+    """Evento já existente com a presença do aluno confirmada, na situação pedida.
+
+    O exame fica em andamento. Encerrado, é o dado de antes do #198
+    (``_close_as_before_198``): a rota não encerra mais evento com exame em andamento.
+    """
     event_repo.create_event(
         ExamEvent(
             id="event-1",
@@ -91,7 +139,7 @@ def _event_with_exam(status: EventStatus) -> str:
     )
     assert response["statusCode"] == 201, response["body"]
     if status != EventStatus.OPEN:
-        _put_status("event-1", status)
+        _close_as_before_198("event-1")
     return "event-1"
 
 
@@ -198,6 +246,9 @@ def test_rn016_sheet_shows_closed_status_right_after_closing(
     student: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     event_id = _event_with_exam(EventStatus.OPEN)
+    # Desde o #198 só se encerra evento aberto sem exame em andamento (RN016): o
+    # sensei decide antes, e o encerramento continua pela rota.
+    _decide_failed(event_id)
     lag_eventual_reads(monkeypatch, EVENTS_TABLE_ENV)
     _put_status(event_id, EventStatus.CLOSED)
 
