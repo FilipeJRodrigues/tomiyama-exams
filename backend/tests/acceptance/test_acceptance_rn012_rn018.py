@@ -624,8 +624,10 @@ def test_rn016_only_examiners_manage_events_and_closed_blocks_attendance_and_mar
     items = academy.sheet(renamed, ana)["items"]
     academy.mark(renamed, ana, items[0], True)
 
-    # Closed: no attendance and no marking.
-    closed = academy.set_event_status(renamed, "CLOSED")
+    # Closed: no attendance and no marking. Since #198 an event with an exam in
+    # progress is not closed (RN016); the events closed that way before it remain.
+    academy.close_refused(renamed, 1)
+    closed = academy.close_as_before_198(renamed)
     assert closed["status"] == "CLOSED"
     academy.attendance_refused(closed, bia, 400, MSG_EVENT_CLOSED)
     academy.mark_refused(closed, ana, items[1], 400, MSG_EVENT_CLOSED)

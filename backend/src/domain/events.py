@@ -5,6 +5,12 @@ one) whose items make up the sheet of its exams (RN006, RN007). The profile
 may change only while the event has no exams (decision of 2026-11-12, #144).
 An event stored before the profiles existed has no ``profile_id`` and is read
 as an event of the main profile.
+
+An open event is closed only while none of its exams is in progress
+(``is_closing``, ``ensure_can_close``; RN008a, RN016, decision of 2026-11-30,
+#198): closing used to leave students held by an exam nobody saw on the exam
+day (RN005). Reopening, and resending ``CLOSED`` for an event already closed
+(renaming an old event), are still accepted.
 """
 
 import uuid
@@ -35,6 +41,10 @@ MSG_EVENT_PROFILE_LOCKED = (
     "O perfil de requisitos do evento não pode ser alterado depois que o evento tem exames"
 )
 MSG_EVENT_TRY_AGAIN = "Outra alteração está em andamento. Tente de novo."
+MSG_EVENT_CLOSE_IN_PROGRESS = (
+    "Não é possível encerrar o evento com exames em andamento."
+    " Decida ou remova a presença de {students} primeiro."
+)
 
 
 class EventStatus(StrEnum):
@@ -137,6 +147,34 @@ def update_event(existing: ExamEvent, payload: dict[str, Any], now_iso: str) -> 
             raise ValidationError("A data do evento não pode ser alterada")
     profile_id = profile_id_field(payload) or existing.profile_id
     return replace(existing, name=name, status=status, updated_at=now_iso, profile_id=profile_id)
+
+
+def is_closing(existing: ExamEvent, updated: ExamEvent) -> bool:
+    """Whether the edit takes the event from ``OPEN`` to ``CLOSED`` (RN016).
+
+    Only that passage is checked for exams in progress: an event already
+    closed may be renamed, resending ``CLOSED`` (written only while it is
+    still closed: one reopened meanwhile is not closed again by that edit),
+    and a closed event may be reopened.
+    """
+    return existing.status == EventStatus.OPEN and updated.status == EventStatus.CLOSED
+
+
+def ensure_can_close(exams_in_progress: int) -> None:
+    """Allow closing an event only without exams in progress (RN008a, RN016; #198).
+
+    Args:
+        exams_in_progress: How many exams of the event are still in progress,
+            old ones without the student's marker included.
+
+    Raises:
+        ConflictError: If some exam is in progress, with how many students
+            still need a decision (or their attendance removed).
+    """
+    if exams_in_progress <= 0:
+        return
+    students = "1 aluno" if exams_in_progress == 1 else f"{exams_in_progress} alunos"
+    raise ConflictError(MSG_EVENT_CLOSE_IN_PROGRESS.format(students=students))
 
 
 def sort_events(events: Iterable[ExamEvent]) -> list[ExamEvent]:

@@ -154,6 +154,8 @@ def test_rn016_event_put_after_exams_keeps_count_and_close_blocks(seeded: None) 
     s = _student()
     s2 = _student(id="student-2")
     assert _confirm("ev-1", s.id)["statusCode"] == 201
+    # An open event is closed only without exams in progress (RN016, #198).
+    _decide_failed("ev-1", s.id)
     r = event_handlers.update_event(
         api_event(EXAMINER, path={"id": "ev-1"}, body={"name": "Novo", "status": "CLOSED"}), None
     )

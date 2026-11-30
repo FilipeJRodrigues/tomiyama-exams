@@ -18,6 +18,18 @@ rules are kept by the writes themselves, not by an earlier read (#144):
   afterwards finds every event that uses it: no event can be written with
   that profile after the status changed. The main profile is not stored and
   is never deleted, so an event of the main profile needs no transaction.
+- **An open event is closed only without exams in progress** (RN016, #198).
+  The handler reads ``exam_count`` (``get_exam_count``) before counting the
+  exams in progress, and the closing write (``close_event``) is conditioned
+  on ``exam_count`` still being that value: an attendance confirmed after
+  the count adds 1 to it in its own transaction, so the closing is refused
+  and nothing is written. An edit that keeps a closed event closed
+  (``save_closed_event``, renaming an old event) is conditioned on the event
+  still being closed: one reopened meanwhile is not closed again by it.
+  Both writes retry a few times when a transaction holds the event item
+  (``TransactionConflictException``), and report "not written" if it
+  persists, so the handler answers 409 instead of 500. ``save_event``
+  never writes ``CLOSED``.
 """
 
 import logging
@@ -49,6 +61,7 @@ from domain.requirement_profiles import MAIN_PROFILE_ID, MSG_PROFILE_NOT_FOUND
 from repository import requirement_profiles as profile_repo
 from repository.tables import (
     EVENTS_TABLE_ENV,
+    EXAM_COUNT,
     NO_EXAMS_CONDITION,
     THROTTLING_ERRORS,
     batch_get,
@@ -73,6 +86,8 @@ _WRITE_EVENT, _CHECK_PROFILE = range(2)
 _CANCELLED = "TransactionCanceledException"
 _CONDITION_FAILED = "ConditionalCheckFailed"
 _CONFLICT = "TransactionConflict"
+# What a single-item write gets while a transaction holds the item.
+_TRANSACTION_CONFLICT = "TransactionConflictException"
 # Cancellation reasons of an item throttled inside the transaction.
 _THROTTLED_REASONS = frozenset({"ThrottlingError", "ProvisionedThroughputExceeded"})
 
@@ -179,7 +194,10 @@ def save_event(event: ExamEvent) -> None:
 
     ``profile_id`` is not written (only ``change_event_profile`` writes it):
     an edit that read the event before a concurrent change of profile does
-    not undo that change, and an event with exams keeps its profile.
+    not undo that change, and an event with exams keeps its profile. An edit
+    whose result is ``CLOSED`` goes through ``close_event`` (from open, which
+    also checks the exams in progress) or ``save_closed_event`` (still closed)
+    instead (RN016, #198).
 
     Raises:
         NotFoundError: If the event was deleted meanwhile.
@@ -195,6 +213,150 @@ def save_event(event: ExamEvent) -> None:
             raise_if_throttled(exc, "UpdateItem on Events")
             raise
         raise NotFoundError(MSG_EVENT_NOT_FOUND) from exc
+
+
+def get_exam_count(event_id: str) -> int | None:
+    """Return the event's ``exam_count`` (None when absent or the event is missing).
+
+    Strongly consistent, only that attribute: the value the closing write
+    is conditioned on (``close_event``), read **before** the exams in
+    progress are counted.
+
+    Raises:
+        ServiceUnavailableError: If the table kept throttling (503).
+    """
+    item = get_item_or_busy(
+        table(EVENTS_TABLE_ENV),
+        {"id": event_id},
+        ProjectionExpression="#count",
+        ExpressionAttributeNames={"#count": EXAM_COUNT},
+        ConsistentRead=True,
+    )
+    if not item or EXAM_COUNT not in item:
+        return None
+    return int(item[EXAM_COUNT])
+
+
+def close_event(event: ExamEvent, exam_count: int | None) -> bool:
+    """Write the edit that closes the event, only while ``exam_count`` is still the one read.
+
+    The same rewrite as ``save_event`` (``profile_id`` left out), conditioned
+    on ``exam_count`` being ``exam_count`` (absent when None). The attendance
+    adds 1 to it in the same transaction that writes the exam (RN005), so an
+    exam confirmed after the caller counted the exams in progress makes the
+    write fail, and nothing of the edit is written (RN016, #198). A
+    transaction holding the event item is handled by ``_guarded_rewrite``.
+
+    Args:
+        event: The event with the edit applied (status ``CLOSED``).
+        exam_count: ``get_exam_count`` read before the exams were counted.
+
+    Returns:
+        True if written; False if ``exam_count`` changed meanwhile, or the
+        item stayed held by transactions (the caller counts the exams in
+        progress again).
+
+    Raises:
+        NotFoundError: If the event was deleted meanwhile.
+        ServiceUnavailableError: If the write or the re-read kept throttling (503).
+    """
+    arguments = _rewrite_arguments(event)
+    arguments["ExpressionAttributeNames"]["#count"] = EXAM_COUNT
+    if exam_count is None:
+        condition = "attribute_not_exists(#count)"
+    else:
+        condition = "#count = :count"
+        arguments["ExpressionAttributeValues"][":count"] = exam_count
+    return _guarded_rewrite(event.id, arguments, condition, "Event closing")
+
+
+def save_closed_event(event: ExamEvent) -> bool:
+    """Write an edit that keeps a closed event closed, only while it is still closed.
+
+    The same rewrite as ``save_event`` (``profile_id`` left out), conditioned
+    on the stored ``status`` still being ``CLOSED``. Renaming an old closed
+    event is accepted even with exams in progress from before #198, so the
+    exams are not counted; but if the event was reopened meanwhile (and an
+    attendance may have been confirmed in it), writing ``CLOSED`` would close
+    an open event without the check of ``close_event``, so nothing is
+    written (RN016, #198). A transaction holding the event item is handled
+    by ``_guarded_rewrite``.
+
+    Args:
+        event: The event with the edit applied (status ``CLOSED``).
+
+    Returns:
+        True if written; False if the event is no longer closed, or the item
+        stayed held by transactions.
+
+    Raises:
+        NotFoundError: If the event was deleted meanwhile.
+        ServiceUnavailableError: If the write or the re-read kept throttling (503).
+    """
+    arguments = _rewrite_arguments(event)
+    arguments["ExpressionAttributeNames"]["#status"] = "status"
+    arguments["ExpressionAttributeValues"][":closed"] = EventStatus.CLOSED.value
+    return _guarded_rewrite(event.id, arguments, "#status = :closed", "Closed event edit")
+
+
+def _rewrite_arguments(event: ExamEvent) -> dict[str, Any]:
+    """``update_item`` arguments that rewrite the event's attributes but ``profile_id``."""
+    fields = {key: value for key, value in event.to_dict().items() if key != _PROFILE_ID}
+    return replace_fields(fields)
+
+
+def _guarded_rewrite(event_id: str, arguments: dict[str, Any], condition: str, label: str) -> bool:
+    """Run the conditional ``UpdateItem`` of an edit on an existing event.
+
+    ``TransactionConflictException`` means a transaction holds the event item
+    at this instant: an attendance (``exam_count``, RN005) or a marking (the
+    open-event check, RN006). Botocore does not retry it, and it lasts as
+    long as that transaction, so the write is tried again, with the same
+    condition, up to ``_MAX_ATTEMPTS`` times in all, after short waits with
+    jitter (about 0.7 s at most, summed). If the item is still
+    held after every attempt, the write is reported as not written, like a
+    failed condition: the caller checks the event again and answers 409.
+
+    Args:
+        event_id: The event's id (``arguments`` already holds its ``Key``).
+        arguments: ``replace_fields`` arguments plus the names and values of
+            ``condition``.
+        condition: What must still hold in the stored event; ``attribute_exists(id)``
+            is added.
+        label: Name of the write, for the log.
+
+    Returns:
+        True if written; False if ``condition`` failed or the conflict persisted.
+
+    Raises:
+        NotFoundError: If the event was deleted meanwhile.
+        ServiceUnavailableError: If the write or the re-read kept throttling (503).
+        ClientError: Any other DynamoDB error, unchanged.
+    """
+    refused: ClientError | None = None
+    for attempt in range(_MAX_ATTEMPTS):
+        try:
+            table(EVENTS_TABLE_ENV).update_item(
+                **arguments, ConditionExpression=f"attribute_exists(id) AND {condition}"
+            )
+            return True
+        except ClientError as exc:
+            code = exc.response["Error"]["Code"]
+            refused = exc
+            if code == "ConditionalCheckFailedException":
+                break
+            if code != _TRANSACTION_CONFLICT:
+                raise_if_throttled(exc, "UpdateItem on Events")
+                raise
+            logger.info(
+                "%s met a transaction on event %s; attempt %d", label, event_id, attempt + 1
+            )
+            if attempt + 1 < _MAX_ATTEMPTS:
+                time.sleep(_BACKOFF_SECONDS * 2**attempt * (1 + random.random()))
+    # Strongly consistent: it sees the deletion that made the condition fail.
+    if get_item_or_busy(table(EVENTS_TABLE_ENV), {"id": event_id}, ConsistentRead=True):
+        return False
+    raise NotFoundError(MSG_EVENT_NOT_FOUND) from refused
 
 
 def change_event_profile(event: ExamEvent) -> None:

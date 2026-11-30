@@ -111,7 +111,8 @@ def test_rn005_same_student_in_two_open_events(seeded: None) -> None:
     response = _confirm(second.id, student.id)
     assert response["statusCode"] == 409, response["body"]
     assert response_json(response)["message"] == (
-        "O aluno já tem um exame em andamento em outro evento."
+        "O aluno já tem um exame em andamento no evento Exame março/2027 (13/03/2027)."
+        " Decida esse exame ou remova a presença primeiro."
     )
     assert _count(STUDENTS_TABLE_ENV, student.id) == 1
     assert _count(EVENTS_TABLE_ENV, first.id) == 1
@@ -140,6 +141,8 @@ def test_rn016_rn018_edits_keep_exam_count(seeded: None) -> None:
     exam_event = _event()
     student = _student()
     assert _confirm(exam_event.id, student.id)["statusCode"] == 201
+    # An open event is closed only without exams in progress (RN016, #198).
+    _decide_failed(exam_event.id, student.id)
 
     response = event_handlers.update_event(
         api_event(

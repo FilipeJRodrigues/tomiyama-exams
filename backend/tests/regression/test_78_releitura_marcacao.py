@@ -24,6 +24,14 @@ gravando a mudança concorrente logo antes da transação da marcação;
 réplica atrasada às leituras sem ``ConsistentRead``, inclusive às gravações
 feitas dentro de transações.
 
+Adaptado no #198 (decisão do responsável, 2026-11-30): o ``PUT /events/{id}``
+não encerra mais evento aberto com exame em andamento (RN016), e a marcação só
+existe com o exame em andamento. O encerramento concorrente passa a ser gravado
+direto na tabela, como a rota gravava até o #198 (os eventos encerrados assim
+continuam nos dados); continuam sendo três gravações no evento (criação,
+presença e encerramento) fora da réplica, e a releitura do evento continua a
+mesma.
+
 Issue: #78
 """
 
@@ -54,7 +62,6 @@ from domain.exams import ExamStatus, Graduation
 from domain.requirements import Requirement, RequirementKind
 from domain.settings import AcademySettings
 from domain.users import ADMIN_GROUP, User
-from handlers import events as event_handlers
 from handlers import exams as exam_handlers
 from handlers import requirements as requirement_handlers
 from repository import answers as answer_repo
@@ -64,7 +71,7 @@ from repository import exams as exam_repo
 from repository import requirements as requirement_repo
 from repository import settings as settings_repo
 from repository import students as student_repo
-from repository.tables import EVENTS_TABLE_ENV, EXAMS_TABLE_ENV, REQUIREMENTS_TABLE_ENV
+from repository.tables import EVENTS_TABLE_ENV, EXAMS_TABLE_ENV, REQUIREMENTS_TABLE_ENV, table
 
 EVENT_ID = "event-1"
 EVENT_NAME = "Exame março/2027"
@@ -148,6 +155,20 @@ def _expect(status: int, call: Callable[[], dict[str, Any]]) -> Callable[[], Non
     return run
 
 
+def _close_as_before_198() -> None:
+    """Encerra o evento direto na tabela, como o ``PUT /events/{id}`` permitia até o #198.
+
+    Desde o #198 a rota não encerra evento aberto com exame em andamento (RN016);
+    os encerrados assim antes dele continuam nos dados.
+    """
+    table(EVENTS_TABLE_ENV).update_item(
+        Key={"id": EVENT_ID},
+        UpdateExpression="SET #status = :closed",
+        ExpressionAttributeNames={"#status": "status"},
+        ExpressionAttributeValues={":closed": EventStatus.CLOSED.value},
+    )
+
+
 def _assert_rejected(response: dict[str, Any], status: int, message: str) -> None:
     assert (response["statusCode"], response_json(response)) == (status, {"message": message}), (
         f"{response['statusCode']} {response['body']}"
@@ -208,20 +229,9 @@ def test_rn016_marking_racing_closing_of_new_event_answers_event_closed(
     lag_eventual_reads(monkeypatch, EVENTS_TABLE_ENV, writes_behind=3)
     _create_event()
     _confirm()
-    _race_before_marking(
-        monkeypatch,
-        _expect(
-            200,
-            lambda: event_handlers.update_event(
-                api_event(
-                    EXAMINER,
-                    path={"id": EVENT_ID},
-                    body={"name": EVENT_NAME, "exam_date": "2027-03-20", "status": "CLOSED"},
-                ),
-                None,
-            ),
-        ),
-    )
+    # Desde o #198 a rota recusa esse encerramento (exame em andamento, RN016):
+    # o evento é encerrado como a rota encerrava antes.
+    _race_before_marking(monkeypatch, _close_as_before_198)
 
     response = _mark()
 

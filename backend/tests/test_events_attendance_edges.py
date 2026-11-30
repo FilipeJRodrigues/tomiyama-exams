@@ -297,7 +297,10 @@ def test_rn005_exam_keeps_target_after_belt_change(seeded: None) -> None:
     # second event is refused while the first exam is undecided.
     r = _confirm(ev2.id, {"student_id": s.id})
     assert r["statusCode"] == 409, r["body"]
-    assert response_json(r)["message"] == "O aluno já tem um exame em andamento em outro evento."
+    assert response_json(r)["message"] == (
+        "O aluno já tem um exame em andamento no evento Exame (13/03/2027)."
+        " Decida esse exame ou remova a presença primeiro."
+    )
     assert exam_repo.get_exam(ev1.id, s.id).target_belt_id == belt_id("Cinza/Azul")
 
 

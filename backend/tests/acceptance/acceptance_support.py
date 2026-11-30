@@ -17,6 +17,7 @@ for ``from conftest import ...``.
 """
 
 import base64
+import os
 import struct
 import zlib
 from collections.abc import Callable, Iterable
@@ -76,7 +77,10 @@ MSG_EXAMINERS_ONLY = "Esta área é dos examinadores"
 # § 5, by rule.
 MSG_BLACK_BELT = "Faixa preta é exame da federação"  # RN003
 MSG_ALREADY_CONFIRMED = "Presença já confirmada neste evento"  # RN005
-MSG_IN_PROGRESS_ELSEWHERE = "O aluno já tem um exame em andamento em outro evento."  # RN005
+MSG_IN_PROGRESS_AT_EVENT = (  # RN005, decision of 2026-11-30 (#198): {nome} ({dd/mm/aaaa})
+    "O aluno já tem um exame em andamento no evento {name} ({date})."
+    " Decida esse exame ou remova a presença primeiro."
+)
 MSG_GRADUATION_IN_PROGRESS = (  # RN005
     "Não é possível alterar a graduação com exame em andamento. Decida o exame primeiro."
 )
@@ -118,6 +122,15 @@ def msg_minimum_age(belt_name: str, years: int) -> str:
 def msg_waiting_period(months: int, missing: int) -> str:
     """RN002: the blocking message of the waiting period."""
     return f"Carência mínima de {months} meses na faixa atual (faltam {missing})"
+
+
+def msg_close_in_progress(students: int) -> str:
+    """RN016, decision of 2026-11-30 (#198): closing an event with exams in progress."""
+    who = "1 aluno" if students == 1 else f"{students} alunos"
+    return (
+        "Não é possível encerrar o evento com exames em andamento."
+        f" Decida ou remova a presença de {who} primeiro."
+    )
 
 
 # --- clock, deploy and users -------------------------------------------------------------
@@ -449,6 +462,38 @@ class Academy:
             },
             path={"id": exam_event["id"]},
         )
+
+    def close_refused(self, exam_event: dict[str, Any], in_progress: int) -> None:
+        """``PUT /events/{id}`` closing an event with exams in progress: 409, still open (RN016)."""
+        path = {"id": exam_event["id"]}
+        refused(
+            event_handlers.update_event,
+            self.examiner,
+            409,
+            msg_close_in_progress(in_progress),
+            body={
+                "name": exam_event["name"],
+                "exam_date": exam_event["exam_date"],
+                "status": "CLOSED",
+            },
+            path=path,
+        )
+        assert ok(event_handlers.get_event, self.examiner, path=path)["status"] == "OPEN"
+
+    def close_as_before_198(self, exam_event: dict[str, Any]) -> dict[str, Any]:
+        """Close the event straight in the table, as ``PUT /events/{id}`` allowed until #198.
+
+        Old data: since #198 an event with exams in progress is not closed (RN016),
+        but the events closed that way before it are still there (RN008a).
+        Returns the event as ``GET /events/{id}`` shows it.
+        """
+        boto3.resource("dynamodb").Table(os.environ["EVENTS_TABLE"]).update_item(
+            Key={"id": exam_event["id"]},
+            UpdateExpression="SET #status = :closed",
+            ExpressionAttributeNames={"#status": "status"},
+            ExpressionAttributeValues={":closed": "CLOSED"},
+        )
+        return ok(event_handlers.get_event, self.examiner, path={"id": exam_event["id"]})
 
     def attend(self, exam_event: dict[str, Any], student: dict[str, Any]) -> dict[str, Any]:
         """``POST /events/{id}/exams`` as an examiner: the attendance is confirmed (201)."""

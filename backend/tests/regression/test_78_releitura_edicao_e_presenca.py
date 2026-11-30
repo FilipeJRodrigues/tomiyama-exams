@@ -31,6 +31,12 @@ como uma réplica uma gravação atrás às leituras sem ``ConsistentRead``. As
 leituras do handler acontecem antes da corrida, então só a releitura fica
 defasada.
 
+Adaptado no #198 (decisão do responsável, 2026-11-30): a presença recusada pelo
+exame em andamento em outro evento nomeia o evento desse exame, com a data
+(RN005). Para isso a releitura também lê o exame e o evento, que a presença
+concorrente acabou de gravar; por isso ``Exams`` e ``Events`` também ficam
+defasadas nesse teste, e a mensagem esperada é a nova.
+
 Issue: #78
 """
 
@@ -64,7 +70,7 @@ from repository import events as event_repo
 from repository import exams as exam_repo
 from repository import settings as settings_repo
 from repository import students as student_repo
-from repository.tables import EVENTS_TABLE_ENV, STUDENTS_TABLE_ENV
+from repository.tables import EVENTS_TABLE_ENV, EXAMS_TABLE_ENV, STUDENTS_TABLE_ENV
 
 EVENT_ID = "event-1"
 OTHER_EVENT_ID = "event-2"
@@ -254,11 +260,21 @@ def test_rn005_attendance_racing_other_event_answers_in_progress_elsewhere(
     student: Student, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lag_eventual_reads(monkeypatch, STUDENTS_TABLE_ENV)
+    # Desde o #198 a releitura também lê o exame que prende o aluno e o evento
+    # dele, gravados há um instante pela presença concorrente.
+    lag_eventual_reads(monkeypatch, EXAMS_TABLE_ENV)
+    lag_eventual_reads(monkeypatch, EVENTS_TABLE_ENV)
     _race_before(monkeypatch, exam_repo, "create_exam", _expect(201, lambda: _confirm(EVENT_ID)))
 
     response = _confirm(OTHER_EVENT_ID)
 
-    _assert_rejected(response, 409, "O aluno já tem um exame em andamento em outro evento.")
+    # RN005, #198: a recusa nomeia o evento do exame que prende o aluno.
+    _assert_rejected(
+        response,
+        409,
+        "O aluno já tem um exame em andamento no evento Exame event-1 (20/03/2027)."
+        " Decida esse exame ou remova a presença primeiro.",
+    )
 
 
 def test_rn016_attendance_racing_event_delete_answers_event_not_found(

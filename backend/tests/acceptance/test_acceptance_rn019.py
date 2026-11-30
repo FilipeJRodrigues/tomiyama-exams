@@ -142,8 +142,9 @@ def test_rn019_exam_in_progress_in_a_closed_event_holds_every_other_notice(
     academy.clock.set(EXAM_DAY_AT)
     academy.attend(march, ana)
     # RN008a: the closed event still waits for the sensei's decision, so Ana
-    # still has an exam in progress in another event than October.
-    academy.set_event_status(march, "CLOSED")
+    # still has an exam in progress in another event than October. Since #198 an
+    # event with an exam in progress is not closed (RN016): old data.
+    academy.close_as_before_198(march)
     assert _notices(guardian, ana) == []
 
     academy.clock.set(DECISION_AT)

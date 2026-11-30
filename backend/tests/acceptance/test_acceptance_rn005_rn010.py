@@ -18,6 +18,7 @@ import pytest
 from acceptance_support import (
     DECISION_AT,
     EVENT_DATE,
+    EVENT_NAME,
     EXAM_DAY_AT,
     MSG_ALREADY_CONFIRMED,
     MSG_EVENT_CLOSED,
@@ -25,7 +26,7 @@ from acceptance_support import (
     MSG_EXAMINERS_ONLY,
     MSG_GRADUATION_IN_PROGRESS,
     MSG_GRADUATION_LOCKED,
-    MSG_IN_PROGRESS_ELSEWHERE,
+    MSG_IN_PROGRESS_AT_EVENT,
     MSG_ITEM_NOT_IN_BELT,
     MSG_LOGIN,
     MSG_NO_SENSEI,
@@ -181,9 +182,11 @@ def test_rn005_one_exam_in_progress_at_a_time(
     academy.clock.set(EXAM_DAY_AT)
     academy.attend(march, ana)
     academy.attend(march, bia)
-    # With an exam in progress in March, October refuses both, and records nothing.
-    academy.attendance_refused(october, ana, 409, MSG_IN_PROGRESS_ELSEWHERE)
-    academy.attendance_refused(october, bia, 409, MSG_IN_PROGRESS_ELSEWHERE)
+    # With an exam in progress in March, October refuses both, naming March, and
+    # records nothing.
+    in_march = MSG_IN_PROGRESS_AT_EVENT.format(name=EVENT_NAME, date="13/03/2027")
+    academy.attendance_refused(october, ana, 409, in_march)
+    academy.attendance_refused(october, bia, 409, in_march)
     assert academy.event_exams(october) == []
     assert [exam["event_id"] for exam in academy.history(ana)] == [march["id"]]
 
@@ -314,8 +317,9 @@ def test_rn006_marking_replaces_and_records_who_marked(
     academy.mark_refused(exam_event, ana, items[2], 401, MSG_LOGIN, anonymous=True)
     assert _answers(academy.sheet(exam_event, ana)) == expected
 
-    # Blocked with the event closed: a new mark and a replacement alike.
-    academy.set_event_status(exam_event, "CLOSED")
+    # Blocked with the event closed: a new mark and a replacement alike. Since #198
+    # an event with an exam in progress is not closed (RN016): old data.
+    academy.close_as_before_198(exam_event)
     academy.mark_refused(exam_event, ana, items[2], 400, MSG_EVENT_CLOSED)
     academy.mark_refused(exam_event, ana, items[0], 400, MSG_EVENT_CLOSED)
     assert _answers(academy.sheet(exam_event, ana)) == expected
@@ -596,7 +600,10 @@ def test_rn008a_closed_event_still_accepts_the_decision(
     items = academy.sheet(exam_event, ana)["items"]
     academy.mark(exam_event, ana, items[0], True)
 
-    closed = academy.set_event_status(exam_event, "CLOSED")
+    # Since #198 an event with exams in progress is not closed (RN016); the events
+    # closed that way before it (old data) still take the decision.
+    academy.close_refused(exam_event, 2)
+    closed = academy.close_as_before_198(exam_event)
     assert closed["status"] == "CLOSED"
     # Closed: no attendance and no marking (RN016).
     academy.attendance_refused(exam_event, caio, 400, MSG_EVENT_CLOSED)

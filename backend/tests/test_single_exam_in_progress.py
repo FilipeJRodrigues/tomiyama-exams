@@ -7,6 +7,7 @@ another event while the marker exists is refused with 409 and writes nothing,
 even when two confirmations race. Edits of the student keep the marker.
 """
 
+import re
 from dataclasses import replace
 from datetime import date
 from typing import Any
@@ -37,7 +38,13 @@ from repository.tables import (
 )
 
 NOW = "2026-11-01T12:00:00+00:00"
+# The decision refused by another exam's marker keeps the message without the event.
 ELSEWHERE = "O aluno já tem um exame em andamento em outro evento."
+# The attendance refused by the marker names the event of that exam (#198).
+HELD_IN_A = (
+    "O aluno já tem um exame em andamento no evento Exame event-a (20/03/2027)."
+    " Decida esse exame ou remova a presença primeiro."
+)
 ALREADY = "Presença já confirmada neste evento"
 SENSEI = User(sub="sensei-1", email="sensei@example.com", groups=frozenset({ADMIN_GROUP}))
 
@@ -120,7 +127,7 @@ def test_rn005_exam_in_progress_in_another_event_is_409(
     assert _confirm(first.id, student.id)["statusCode"] == 201
     before = _item(STUDENTS_TABLE_ENV, student.id)
 
-    _assert_rejected(_confirm(second.id, student.id), 409, ELSEWHERE)
+    _assert_rejected(_confirm(second.id, student.id), 409, HELD_IN_A)
 
     # Nothing is written: no exam, no counters, the marker still the first exam's.
     assert exam_repo.get_exam(second.id, student.id) is None
@@ -172,7 +179,7 @@ def test_rn005_race_between_two_events_gives_one_201_and_one_409(
     responses = [_confirm(first.id, student.id), _confirm(second.id, student.id)]
 
     assert [r["statusCode"] for r in responses] == [201, 409]
-    assert response_json(responses[1]) == {"message": ELSEWHERE}
+    assert response_json(responses[1]) == {"message": HELD_IN_A}
     assert len(exam_repo.list_by_event(first.id)) == 1
     assert exam_repo.list_by_event(second.id) == []
     stored = _item(STUDENTS_TABLE_ENV, student.id)
@@ -186,9 +193,9 @@ def test_rn005_repository_refuses_without_the_read_student(
     first, second = events
     exam_repo.create_exam(confirm_attendance(first, student, SEED_BELTS, EXAMINER.sub, NOW))
     other = confirm_attendance(second, student, SEED_BELTS, EXAMINER.sub, NOW)
-    with pytest.raises(ConflictError, match=ELSEWHERE):
+    with pytest.raises(ConflictError, match=re.escape(HELD_IN_A)):
         exam_repo.create_exam(other)
-    with pytest.raises(ConflictError, match=ELSEWHERE):
+    with pytest.raises(ConflictError, match=re.escape(HELD_IN_A)):
         exam_repo.create_exam(other, student)
 
 
@@ -215,7 +222,7 @@ def test_rn005_student_edits_keep_the_marker(
         assert _item(STUDENTS_TABLE_ENV, student.id)[EXAM_IN_PROGRESS] == marker
     student_repo.save_student(replace(student, full_name="Ana"))
     assert _item(STUDENTS_TABLE_ENV, student.id)[EXAM_IN_PROGRESS] == marker
-    _assert_rejected(_confirm(second.id, student.id), 409, ELSEWHERE)
+    _assert_rejected(_confirm(second.id, student.id), 409, HELD_IN_A)
 
 
 def _drop_marker(student_id: str) -> None:

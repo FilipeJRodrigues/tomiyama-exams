@@ -26,6 +26,7 @@ from conftest import (
     DYNAMODB_THROTTLING_CODES,
     EXAMINER,
     GUARDIAN,
+    SCENARIO_SENSEI,
     api_event,
     assert_service_busy,
     before_dynamodb_call,
@@ -40,11 +41,13 @@ from domain import requirement_profiles as profile_rules
 from domain.errors import ConflictError, NotFoundError, ValidationError
 from domain.events import EventStatus, ExamEvent
 from domain.requirement_profiles import MAIN_PROFILE, MAIN_PROFILE_ID, ProfileStatus
+from domain.settings import AcademySettings
 from handlers import events as handlers
 from handlers import exams as exam_handlers
 from repository import events as event_repo
 from repository import exams as exam_repo
 from repository import requirement_profiles as profile_repo
+from repository import settings as settings_repo
 from repository import students as student_repo
 from repository.tables import EXAM_COUNT
 
@@ -146,6 +149,26 @@ def _confirm_attendance(event_id: str, student_id: str = "student-1") -> None:
         api_event(EXAMINER, path={"id": event_id}, body={"student_id": student_id}), None
     )
     assert response["statusCode"] == 201, response["body"]
+
+
+def _decide_failed(event_id: str, student_id: str = "student-1") -> None:
+    """Have the sensei fail the exam, so it is no longer in progress (RN005).
+
+    An open event is closed only without exams in progress (RN016, #198).
+    """
+    settings_repo.save_settings(
+        AcademySettings(
+            academy_name="Associação Tomiyama de Judô",
+            sensei_user_id=SCENARIO_SENSEI.sub,
+            certificate_city="Araraquara",
+            updated_at=NOW,
+        )
+    )
+    path = {"id": event_id, "student_id": student_id}
+    response = exam_handlers.decide_exam(
+        api_event(SCENARIO_SENSEI, path=path, body={"result": "FAILED"}), None
+    )
+    assert response["statusCode"] == 200, response["body"]
 
 
 def _cancelled(*reasons: str) -> ClientError:
@@ -481,6 +504,7 @@ def test_rn016_same_profile_resent_is_accepted_with_exams(seeded: None) -> None:
     profile_id = _store_profile("Perfil do Sensei")
     created = _create(profile_id=profile_id)
     _confirm_attendance(created["id"])
+    _decide_failed(created["id"])
 
     response = _put(
         created["id"], name="Exame abril/2027", status="CLOSED", profile_id=f" {profile_id} "

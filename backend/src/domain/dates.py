@@ -21,6 +21,11 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def format_br(day: date) -> str:
+    """Return the date as the screens show it in pt-BR: ``dd/mm/aaaa`` (e.g. ``05/09/2026``)."""
+    return f"{day.day:02d}/{day.month:02d}/{day.year:04d}"
+
+
 def full_years(birth: date, reference: date) -> int:
     """Return the age in completed years on the reference date.
 

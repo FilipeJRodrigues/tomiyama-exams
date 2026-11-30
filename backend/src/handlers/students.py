@@ -4,6 +4,8 @@ Guardians see and edit only their own students; examiners see all (RN013).
 
 - ``GET /students``: list (examiners: all; guardians: own). Filters ``active``,
   ``belt_id`` and ``reference_date`` (date for the eligibility; default today).
+  Each student also carries ``exam_in_progress`` (RN005, #198): its exam in
+  progress and that exam's event, or null.
 - ``POST /students``: register a student owned by the caller.
 - ``GET /students/{id}``: detail with eligibility.
 - ``PUT /students/{id}``: edit (graduation lock after the first exam, RN013,
@@ -20,11 +22,14 @@ from datetime import date
 from typing import Any
 
 from domain import dates, eligibility
+from domain import exams as exam_rules
 from domain import history as history_rules
 from domain import notices as notice_rules
 from domain import students as student_rules
 from domain.belts import Belt
 from domain.errors import NotFoundError, ValidationError
+from domain.events import ExamEvent
+from domain.exams import InProgressMarker
 from domain.names import name_sort_key
 from domain.students import MSG_STUDENT_NOT_FOUND, Student
 from domain.validation import parse_date
@@ -73,23 +78,62 @@ def _active_filter(event: Event) -> bool | None:
     return raw == "true"
 
 
+def _holding_events(
+    markers: dict[str, InProgressMarker],
+) -> tuple[dict[str, InProgressMarker], dict[str, ExamEvent]]:
+    """Resolve the students' markers and read their events, for ``exam_in_progress`` (#198).
+
+    A marker written since #198 carries its event: no read. One written
+    before carries only the exam's id, and costs one query on ``by_student``
+    for that student (``exam_repo.resolve_marker``); only those old markers
+    are read one by one. The events of every marker come from one
+    ``BatchGetItem`` per 100 events (eventually consistent: names and dates
+    only, never a status code), so the exam-day list does not grow with the
+    number of students.
+
+    Returns:
+        The markers by student id, resolved, and the events found by id.
+    """
+    resolved = {
+        student_id: exam_repo.resolve_marker(student_id, marker)
+        for student_id, marker in markers.items()
+    }
+    event_ids = {marker.event_id for marker in resolved.values() if marker.event_id}
+    return resolved, event_repo.get_events(event_ids) if event_ids else {}
+
+
 @api_handler
 def list_students(event: Event, context: Any) -> Response:
-    """List the students visible to the caller, sorted by name."""
+    """List the students visible to the caller, sorted by name, with their exam in progress."""
     user = current_user(event)
     reference = _reference_date(event)
     active = _active_filter(event)
     belt_id = query_param(event, "belt_id")
 
-    students = student_repo.list_all() if user.is_examiner else student_repo.list_by_owner(user.sub)
+    listed = student_repo.list_with_markers(None if user.is_examiner else user.sub)
     if active is not None:
-        students = [student for student in students if student.active == active]
+        listed = [(student, marker) for student, marker in listed if student.active == active]
     if belt_id:
-        students = [student for student in students if student.current_belt_id == belt_id]
-    students.sort(key=lambda student: name_sort_key(student.full_name, student.id))
+        listed = [
+            (student, marker) for student, marker in listed if student.current_belt_id == belt_id
+        ]
+    listed.sort(key=lambda pair: name_sort_key(pair[0].full_name, pair[0].id))
 
     belts = belt_repo.list_belts()
-    return json_response(200, [_student_view(student, belts, reference) for student in students])
+    markers, events_by_id = _holding_events(
+        {student.id: marker for student, marker in listed if marker is not None}
+    )
+    views = []
+    for student, _ in listed:
+        marker = markers.get(student.id)
+        holding = events_by_id.get(marker.event_id) if marker and marker.event_id else None
+        views.append(
+            {
+                **_student_view(student, belts, reference),
+                "exam_in_progress": exam_rules.in_progress_view(marker, holding),
+            }
+        )
+    return json_response(200, views)
 
 
 @api_handler
