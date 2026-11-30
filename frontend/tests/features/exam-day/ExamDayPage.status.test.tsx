@@ -15,7 +15,15 @@ import { createHandlers } from '../../../src/mocks/handlers';
 import { server, TEST_API_URL } from '../../msw-server';
 import { renderApp } from '../../render';
 import { setViewportWidth } from '../../viewport';
-import { EVENTS_URL, dialogGone, gate, makeEvent, recordRequests, writes } from '../events/helpers';
+import {
+  EVENTS_URL,
+  decideInProgress,
+  dialogGone,
+  gate,
+  makeEvent,
+  recordRequests,
+  writes,
+} from '../events/helpers';
 
 const OPEN = MOCK_EVENT_IDS.open;
 const CLOSED = MOCK_EVENT_IDS.closed;
@@ -28,7 +36,7 @@ const EVENT_NOT_FOUND =
   /^O evento escolhido não foi encontrado\. Ele pode ter sido apagado\. Escolha um evento na lista\.$/;
 
 const CLOSE_TEXT =
-  'Encerrar o evento “Exame novembro/2026” (21/11/2026)? A presença e a marcação dos itens ficam bloqueadas, mas o sensei ainda pode decidir os exames em andamento. O evento pode ser reaberto depois.';
+  'Encerrar o evento “Exame novembro/2026” (21/11/2026)? A presença e a marcação dos itens ficam bloqueadas. O evento pode ser reaberto depois.';
 const REOPEN_TEXT =
   'Reabrir o evento “Exame março/2026” (01/03/2026)? A presença e a marcação dos itens voltam a ser permitidas.';
 
@@ -52,9 +60,12 @@ function statusButtons(): HTMLElement[] {
   return screen.queryAllByRole('button', { name: /^(Encerrar|Reabrir) evento/ });
 }
 
+/** The closing confirmation, once it has counted the exams in progress (#198). */
 async function openClose(user: UserEvent) {
   await user.click(screen.getByRole('button', { name: `Encerrar evento ${OPEN_NAME}` }));
-  return screen.findByRole('dialog', { name: 'Encerrar evento' });
+  const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
+  await within(dialog).findByRole('button', { name: 'Encerrar' });
+  return dialog;
 }
 
 async function openReopen(user: UserEvent) {
@@ -72,6 +83,8 @@ describe('exam day, "Encerrar evento" / "Reabrir evento" (§ 6.3, § 6.5)', () =
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 2, 12) });
     db = createMockDb({ includeShowcase: true });
+    // Since #198 an open event with an exam in progress is not closed: Helena's is decided.
+    decideInProgress(db);
     server.use(...createHandlers({ baseUrl: TEST_API_URL, db }));
   });
 
@@ -190,6 +203,7 @@ describe('exam day, "Encerrar evento" / "Reabrir evento" (§ 6.3, § 6.5)', () =
     await user.keyboard('{Enter}');
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
     expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toHaveFocus();
+    await within(dialog).findByRole('button', { name: 'Encerrar' });
     await user.tab();
     expect(within(dialog).getByRole('button', { name: 'Encerrar' })).toHaveFocus();
     await user.keyboard('{Enter}');
@@ -376,6 +390,8 @@ describe('exam day, "Encerrar evento" on the phone (§ 6.3, § 6.7)', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 2, 12) });
     db = createMockDb({ includeShowcase: true });
+    // Since #198 an open event with an exam in progress is not closed: Helena's is decided.
+    decideInProgress(db);
     server.use(...createHandlers({ baseUrl: TEST_API_URL, db }));
     setViewportWidth(360);
   });
@@ -399,6 +415,7 @@ describe('exam day, "Encerrar evento" on the phone (§ 6.3, § 6.7)', () => {
     await user.click(trigger);
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
     expect(dialog).toHaveAttribute('data-full-screen', 'true');
+    await within(dialog).findByRole('button', { name: 'Encerrar' });
     expect(dialog).toHaveTextContent(CLOSE_TEXT);
     await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
     await dialogGone();

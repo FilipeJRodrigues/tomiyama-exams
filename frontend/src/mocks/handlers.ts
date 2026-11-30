@@ -30,6 +30,7 @@ import type {
   EventStatus,
   Exam,
   ExamEvent,
+  ExamInProgress,
   ExamNotice,
   ExamSheet,
   ExamSheetItem,
@@ -48,7 +49,7 @@ import type {
 } from '../api/types';
 import { decodeMockToken, type MockClaims } from '../auth/mockToken';
 import { EXAMINER_GROUP, isMasterFromGroups } from '../auth/types';
-import { ageInYears, parseIsoDate, todayIso } from '../lib/dates';
+import { ageInYears, formatDate, parseIsoDate, todayIso } from '../lib/dates';
 import { foldText } from '../lib/text';
 import { createMockDb, type MockDb, type MockLogo, type MockStudent } from './data';
 
@@ -84,6 +85,8 @@ const MSG_ALREADY_CONFIRMED = 'Presença já confirmada neste evento';
 const MSG_EVENT_CLOSED = 'Evento encerrado';
 const MSG_EVENT_HAS_EXAMS = 'Evento possui exames registrados';
 const MSG_EVENT_DATE_LOCKED = 'A data do evento não pode ser alterada';
+/** RN005 refusal when the event of the exam that holds the student is not found (#198). */
+const MSG_HELD_IN_UNKNOWN_EVENT = 'O aluno já tem um exame em andamento em outro evento.';
 const EVENT_MAX_NAME = 80;
 const EVENT_STATUSES: readonly EventStatus[] = ['OPEN', 'CLOSED'];
 const MSG_STUDENT_INACTIVE = 'Aluno inativo não pode fazer exame';
@@ -500,6 +503,39 @@ function toView(db: MockDb, item: MockStudent, reference: string): StudentView {
     age: ageInYears(item.student.birth_date, reference),
     eligibility: item.eligibility,
   };
+}
+
+/**
+ * Like `exam_in_progress` of `GET /students` (#198): the student's exam in progress (one at
+ * most, RN005), in any event, with the event's current name and date; `null` in the event
+ * fields when the event is gone.
+ */
+function examInProgressOf(db: MockDb, studentId: string): ExamInProgress | null {
+  const exam = db.exams.find(
+    (item) => item.student_id === studentId && item.status === 'IN_PROGRESS',
+  );
+  if (!exam) return null;
+  const event = db.events.find((item) => item.id === exam.event_id);
+  if (!event) return { exam_id: exam.id, event_id: null, event_name: null, event_date: null };
+  return {
+    exam_id: exam.id,
+    event_id: event.id,
+    event_name: event.name,
+    event_date: event.exam_date,
+  };
+}
+
+/** The 409 of a student held by an exam in progress in another event (RN005, #198). */
+function heldElsewhereMessage(held: ExamInProgress): string {
+  const { event_name: name, event_date: date } = held;
+  if (name === null || date === null) return MSG_HELD_IN_UNKNOWN_EVENT;
+  return `O aluno já tem um exame em andamento no evento ${name} (${formatDate(date)}). Decida esse exame ou remova a presença primeiro.`;
+}
+
+/** The 409 of closing an open event with exams in progress (RN008a, RN016, #198). */
+function closingRefusalMessage(inProgress: number): string {
+  const who = inProgress === 1 ? '1 aluno' : `${String(inProgress)} alunos`;
+  return `Não é possível encerrar o evento com exames em andamento. Decida ou remova a presença de ${who} primeiro.`;
 }
 
 /** Like `utc_now_iso`: UTC to the second, `2026-11-03T12:00:00+00:00`. */
@@ -939,7 +975,11 @@ export function createHandlers({
         .filter((item) => active === null || item.student.active === (active === 'true'))
         .filter((item) => !beltId || item.student.current_belt_id === beltId)
         .sort((a, b) => nameCollator.compare(a.student.full_name, b.student.full_name))
-        .map((item) => toView(db, item, reference));
+        .map((item) => ({
+          ...toView(db, item, reference),
+          // Only in the list (#198): `/students/{id}` answers without it.
+          exam_in_progress: examInProgressOf(db, item.student.id),
+        }));
       return HttpResponse.json(students);
     }),
 
@@ -1068,6 +1108,14 @@ export function createHandlers({
       if (!existing) return errorResponse(404, MSG_EVENT_NOT_FOUND);
       return withValidation(async () => {
         const updated = applyEventUpdate(existing, await readPayload(request));
+        // RN008a/RN016 (#198): an open event is not closed while an exam is in progress there;
+        // nothing of the request is saved. Renaming a closed event is still accepted.
+        if (existing.status === 'OPEN' && updated.status === 'CLOSED') {
+          const inProgress = db.exams.filter(
+            (exam) => exam.event_id === existing.id && exam.status === 'IN_PROGRESS',
+          ).length;
+          if (inProgress > 0) return errorResponse(409, closingRefusalMessage(inProgress));
+        }
         db.events[index] = updated;
         return HttpResponse.json(updated);
       });
@@ -1119,6 +1167,9 @@ export function createHandlers({
         if (!item.student.active) return badRequest(MSG_STUDENT_INACTIVE);
         const { eligible, kind, target_belt_id: target, reasons } = item.eligibility;
         if (!eligible || !kind || !target) return badRequest(reasons.join('; '));
+        // RN005: one exam in progress per student; the one of another event holds the student.
+        const held = examInProgressOf(db, studentId);
+        if (held) return errorResponse(409, heldElsewhereMessage(held));
         const exam: Exam = {
           id: crypto.randomUUID(),
           event_id: event.id,

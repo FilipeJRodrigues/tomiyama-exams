@@ -55,11 +55,29 @@ export interface Student {
   updated_at: IsoDateTime | null;
 }
 
+/**
+ * The exam in progress that holds a student (RN005, #198), in `GET /students`: its event's id,
+ * current name and date. All three `null` when the API no longer finds the event (data deleted
+ * by hand): the student is still held, and there is no event to link to.
+ */
+export interface ExamInProgress {
+  exam_id: string;
+  event_id: string | null;
+  event_name: string | null;
+  event_date: IsoDate | null;
+}
+
 /** `GET /students` item: the student plus the fields the API computes. */
 export interface StudentView extends Student {
   current_belt_name: string | null;
   age: number;
   eligibility: Eligibility;
+  /**
+   * Only in `GET /students` (absent from `GET`, `POST` and `PUT /students/{id}`): `null`, or
+   * the exam in progress in any event, the one of the exam day included (RN005). It goes back
+   * to `null` once the sensei decides the exam.
+   */
+  exam_in_progress?: ExamInProgress | null;
 }
 
 /**

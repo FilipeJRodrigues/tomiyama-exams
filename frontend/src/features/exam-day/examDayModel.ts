@@ -3,8 +3,9 @@
  * action each row gets. Eligibility, age and next exam come from the API on the event
  * date (RN001–RN004, RN015); nothing here recalculates them.
  */
-import type { ExamEvent, ExamView, StudentView } from '../../api/types';
+import type { ExamEvent, ExamInProgress, ExamView, StudentView } from '../../api/types';
 import { matchesQuery } from '../../lib/text';
+import { dateLabel } from '../students/studentText';
 
 /** Query string key of the chosen event (`?evento={id}`), so a reload keeps it. */
 export const EVENT_PARAM = 'evento';
@@ -47,17 +48,42 @@ export function chooseEvent(
 
 export interface RosterEntry {
   student: StudentView;
-  /** The student's exam in the event; present means attendance confirmed. */
+  /** The student's exam in the event, from the event's exams list. */
   exam: ExamView | undefined;
+  /**
+   * Attendance confirmed: the exam above or, while the exams list (eventually consistent) does
+   * not bring it yet, the student's `exam_in_progress` in this very event (RN005).
+   */
+  present: boolean;
+  /**
+   * The exam in progress in another event that holds the student (RN005, #198): no attendance
+   * here until the sensei decides it. `null` for a present student: the exam of this event
+   * comes first.
+   */
+  heldElsewhere: ExamInProgress | null;
 }
 
-/** Students in the API order (alphabetical), each with its exam in the event. */
+/**
+ * Students in the API order (alphabetical), each with its exam in the event `eventId` and the
+ * exam in progress that holds them elsewhere (`exam_in_progress` of `GET /students`).
+ */
 export function buildRoster(
   students: readonly StudentView[],
   exams: readonly ExamView[],
+  eventId: string,
 ): RosterEntry[] {
   const byStudent = new Map(exams.map((exam) => [exam.student_id, exam]));
-  return students.map((student) => ({ student, exam: byStudent.get(student.id) }));
+  return students.map((student) => {
+    const exam = byStudent.get(student.id);
+    const inProgress = student.exam_in_progress ?? null;
+    const inProgressHere = inProgress !== null && inProgress.event_id === eventId;
+    return {
+      student,
+      exam,
+      present: exam !== undefined || inProgressHere,
+      heldElsewhere: exam === undefined && !inProgressHere ? inProgress : null,
+    };
+  });
 }
 
 /**
@@ -88,17 +114,21 @@ export function isRosterFilter(value: string): value is RosterFilter {
   return (ROSTER_FILTERS as readonly string[]).includes(value);
 }
 
-/** Elegíveis and Bloqueados follow the API eligibility; Presentes, the exams of the event. */
+/**
+ * Elegíveis and Bloqueados follow the API eligibility, and a student held by an exam in progress
+ * in another event is blocked here (RN005); Presentes, the exams of the event.
+ */
 export function matchesFilter(entry: RosterEntry, filter: RosterFilter): boolean {
+  const eligible = entry.student.eligibility.eligible && entry.heldElsewhere === null;
   switch (filter) {
     case 'all':
       return true;
     case 'eligible':
-      return entry.student.eligibility.eligible;
+      return eligible;
     case 'blocked':
-      return !entry.student.eligibility.eligible;
+      return !eligible;
     case 'present':
-      return entry.exam !== undefined;
+      return entry.present;
   }
 }
 
@@ -116,15 +146,48 @@ export function countByFilter(entries: readonly RosterEntry[]): Record<RosterFil
   return counts;
 }
 
-export type RosterAction = 'confirm' | 'open' | 'none';
+/** `openElsewhere`: "Abrir exame" of the exam in progress in another event (`heldElsewhere`). */
+export type RosterAction = 'confirm' | 'open' | 'openElsewhere' | 'none';
+
+/** The event of an exam in progress, as `GET /students` names it. */
+export interface HeldEvent {
+  id: string;
+  name: string;
+  /** `AAAA-MM-DD` */
+  date: string;
+}
+
+/**
+ * The event of the exam that holds the student, or `null` when the API no longer finds it
+ * (`event_id`, `event_name` and `event_date` come `null` together).
+ */
+export function heldEvent(held: ExamInProgress): HeldEvent | null {
+  const { event_id: id, event_name: name, event_date: date } = held;
+  if (id === null || name === null || date === null) return null;
+  return { id, name, date };
+}
 
 /**
  * RN005/RN016: "Abrir exame" for a present student, "Confirmar presença" for an eligible
  * one without exam, nothing for a blocked one. A closed event takes no new attendance, but
  * its exams still open (RN008a: the sensei decides the ones in progress; § 6.4 read-only).
+ * A student held by an exam in progress in another event never gets "Confirmar presença"
+ * (the API refuses it, RN005): "Abrir exame" of that exam, open or closed event on the screen,
+ * or nothing when the API no longer finds its event.
  */
 export function rosterAction(entry: RosterEntry, event: Pick<ExamEvent, 'status'>): RosterAction {
-  if (entry.exam) return 'open';
+  if (entry.present) return 'open';
+  if (entry.heldElsewhere) return heldEvent(entry.heldElsewhere) ? 'openElsewhere' : 'none';
   if (event.status !== 'OPEN') return 'none';
   return entry.student.eligibility.eligible ? 'confirm' : 'none';
+}
+
+/**
+ * The line of a student held elsewhere (#198): `Exame em andamento em Exame março/2026
+ * (01/03/2026)`, or `… em outro evento` when the API no longer finds the event.
+ */
+export function heldElsewhereLabel(held: ExamInProgress): string {
+  const event = heldEvent(held);
+  if (!event) return 'Exame em andamento em outro evento';
+  return `Exame em andamento em ${event.name} (${dateLabel(event.date)})`;
 }

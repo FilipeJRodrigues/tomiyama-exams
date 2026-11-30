@@ -110,7 +110,7 @@ describe('exam day, the chosen event is not in the list (§ 6.3, § 6.7, #28)', 
     await user.click(screen.getByRole('button', { name: `Encerrar evento ${GONE_NAME}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
     deleteEvent(GONE);
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Evento não encontrado');
 
     await user.keyboard('{Escape}');

@@ -266,7 +266,7 @@ describe('QA #28: Dia do exame, evento escolhido fora da lista, casos além da s
     const { user, queryClient } = await openOnGone();
     await user.click(screen.getByRole('button', { name: `Encerrar evento ${GONE_NAME}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     await dialogGone();
     expect(await screen.findByRole('status')).toBeInTheDocument();
 

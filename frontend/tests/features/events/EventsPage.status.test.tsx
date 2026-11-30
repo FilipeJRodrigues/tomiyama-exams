@@ -1,9 +1,9 @@
 /**
  * Events screen (§ 6.5), "Encerrar" / "Reabrir" on each row: a confirmation, then
  * `PUT /events/{id}` with the name of the event and the other status (the same body as the
- * edit form; the date never changes). Closing blocks attendance and marking (RN016) and the
- * sensei still decides the exams in progress (RN008a); the API messages stay in the dialog,
- * one request per click, and the focus goes back to the row (§ 6.7).
+ * edit form; the date never changes). Closing blocks attendance and marking (RN016), and the
+ * dialog first counts the exams in progress (RN008a, #198; none here); the API messages stay in
+ * the dialog, one request per click, and the focus goes back to the row (§ 6.7).
  */
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
@@ -32,7 +32,7 @@ const OPEN_NAME = 'Exame novembro/2026';
 const CLOSED_NAME = 'Exame março/2026';
 
 const CLOSE_TEXT =
-  'Encerrar o evento “Exame novembro/2026” (21/11/2026)? A presença e a marcação dos itens ficam bloqueadas, mas o sensei ainda pode decidir os exames em andamento. O evento pode ser reaberto depois.';
+  'Encerrar o evento “Exame novembro/2026” (21/11/2026)? A presença e a marcação dos itens ficam bloqueadas. O evento pode ser reaberto depois.';
 const REOPEN_TEXT =
   'Reabrir o evento “Exame março/2026” (01/03/2026)? A presença e a marcação dos itens voltam a ser permitidas.';
 
@@ -44,9 +44,12 @@ function stored(id: string) {
   return event;
 }
 
+/** The closing confirmation, once it has counted the exams in progress (#198). */
 async function openClose(user: UserEvent, name: string) {
   await user.click(screen.getByRole('button', { name: `Encerrar evento ${name}` }));
-  return screen.findByRole('dialog', { name: 'Encerrar evento' });
+  const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
+  await within(dialog).findByRole('button', { name: 'Encerrar' });
+  return dialog;
 }
 
 async function openReopen(user: UserEvent, name: string) {
@@ -343,6 +346,7 @@ describe('events screen, "Encerrar" / "Reabrir" on the phone (§ 6.5, § 6.7)', 
     const open = within(list).getAllByRole('listitem')[0] as HTMLElement;
     await user.click(within(open).getByRole('button', { name: `Encerrar evento ${OPEN_NAME}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
+    await within(dialog).findByRole('button', { name: 'Encerrar' });
     expect(dialog).toHaveTextContent(CLOSE_TEXT);
     await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
     await dialogGone();

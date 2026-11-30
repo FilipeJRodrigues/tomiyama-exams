@@ -509,6 +509,30 @@ export function useEventExams(eventId: string) {
   });
 }
 
+/** What the closing confirmation knows of an event's exams in progress (#198). */
+export type InProgressCount =
+  { state: 'loading' } | { state: 'failed' } | { state: 'ready'; count: number };
+
+/**
+ * The exams in progress of an event, read for the closing confirmation (RN008a, RN016, #198):
+ * `GET /events/{id}/exams` goes to the API whenever the caller mounts, and the cached list
+ * (maybe old: the exam day keeps one) never stands in for that answer (`isFetchedAfterMount`).
+ * `failed`: the read failed after its retries; the confirmation goes on as before, and the API
+ * refuses the closing (409) if it must. Mount it once per opening of the confirmation.
+ */
+export function useEventInProgressCount(eventId: string): InProgressCount {
+  const api = useApi();
+  const query = useQuery({
+    queryKey: queryKeys.eventExams(eventId),
+    queryFn: () => listEventExams(api, eventId),
+    refetchOnMount: 'always',
+  });
+  if (!query.isFetchedAfterMount) return { state: 'loading' };
+  if (query.isError || query.data === undefined) return { state: 'failed' };
+  const count = query.data.filter((exam) => exam.status === 'IN_PROGRESS').length;
+  return { state: 'ready', count };
+}
+
 export interface ExamSheetOptions {
   /**
    * Asked when the window gets the focus back; `false` skips that reload (the exam screen

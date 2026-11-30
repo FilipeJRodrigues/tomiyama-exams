@@ -90,7 +90,7 @@ describe('ChangeEventStatusDialog outside the events list', () => {
   it('rn016 keeps the texts of its opening while it fades out, then reads the event again', async () => {
     const requests = recordRequests();
     const { user, onClosed, dialog } = await renderDialog(openEvent());
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
 
     const exit = holdExitTransitions();
     await waitFor(() => {
@@ -116,7 +116,7 @@ describe('ChangeEventStatusDialog outside the events list', () => {
   it('rn019 a change of status reloads the exam notices in cache', async () => {
     const { user, queryClient, dialog } = await renderDialog(openEvent());
     expect(queryClient.getQueryState(NOTICES_KEY)?.isInvalidated).toBe(false);
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     await dialogGone();
     expect(queryClient.getQueryState(NOTICES_KEY)?.isInvalidated).toBe(true);
   });

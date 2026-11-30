@@ -28,9 +28,12 @@ export const STATUS_OPTIONS: readonly { value: EventStatus; label: string }[] = 
   Object.keys(EVENT_STATUS_LABELS) as EventStatus[]
 ).map((status) => ({ value: status, label: EVENT_STATUS_LABELS[status] }));
 
-/** Effect of the status (RN016, RN008a), shown next to the field. */
+/**
+ * Effect of the status (RN016, RN008a), shown next to the field. Closing needs no exam in
+ * progress (#198): the API refuses it with 409, shown as the form error.
+ */
 export const STATUS_HELP =
-  'Encerrado bloqueia a confirmação de presença e a marcação dos itens; o sensei ainda decide os exames em andamento.';
+  'Só é possível encerrar sem exames em andamento. Encerrado, o evento não aceita presença nem marcação; pode ser reaberto depois.';
 
 export function isEventStatus(value: string): value is EventStatus {
   return value in EVENT_STATUS_LABELS;

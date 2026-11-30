@@ -35,7 +35,7 @@ import {
 } from './helpers';
 
 const STATUS_HELP =
-  'Encerrado bloqueia a confirmação de presença e a marcação dos itens; o sensei ainda decide os exames em andamento.';
+  'Só é possível encerrar sem exames em andamento. Encerrado, o evento não aceita presença nem marcação; pode ser reaberto depois.';
 
 let db: MockDb;
 

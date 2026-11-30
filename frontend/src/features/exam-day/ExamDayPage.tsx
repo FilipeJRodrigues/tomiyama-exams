@@ -35,7 +35,7 @@ import {
   useEvents,
   useStudents,
 } from '../../api/queries';
-import type { Belt, ExamEvent, ExamView, StudentView } from '../../api/types';
+import type { Belt, ExamEvent, ExamStatus, ExamView, StudentView } from '../../api/types';
 import { PageTitle } from '../../app/PageTitle';
 import { MOBILE_QUERY } from '../../app/breakpoints';
 import { examPath, paths } from '../../app/navigation';
@@ -47,7 +47,7 @@ import {
   statusChangeLabel,
   statusChangeTexts,
 } from '../events/eventStatusChange';
-import { focusIfLost } from '../exam/focus';
+import { focusIfLost, focusIsLost } from '../exam/focus';
 import { TOUCH_TARGET } from '../exam/touch';
 import { LoadError, LoadingState } from '../students/screenStates';
 import { BeltCell, Field, StatusText } from '../students/studentCells';
@@ -60,6 +60,8 @@ import {
   buildRoster,
   chooseEvent,
   countByFilter,
+  heldElsewhereLabel,
+  heldEvent,
   isRosterFilter,
   matchesFilter,
   mergeCreatedExams,
@@ -170,22 +172,31 @@ function StatusButton({ ref, event, touch, onClick }: StatusButtonProps) {
 }
 
 /** `Presente · Em andamento`, under the eligibility of a student with an exam. */
-function PresenceText({ exam }: { exam: ExamView }) {
+function PresenceText({ status }: { status: ExamStatus }) {
   return (
-    <Group gap={6} wrap="nowrap" align="flex-start" data-presence={exam.status}>
+    <Group gap={6} wrap="nowrap" align="flex-start" data-presence={status}>
       <IconUserCheck size={18} aria-hidden style={{ flex: 'none', marginTop: 1 }} />
       <Text component="span" size="sm">
-        Presente · {EXAM_STATUS_LABELS[exam.status]}
+        Presente · {EXAM_STATUS_LABELS[status]}
       </Text>
     </Group>
   );
 }
 
+/**
+ * The eligibility, and the presence of a student with an exam in the event. A student held by
+ * an exam in progress in another event (RN005, #198) gets that line, written as a block: the
+ * API refuses the attendance here, so "Elegível" gives way to it (a blocking reason stays).
+ * A present student whose exam the list does not bring yet is in progress (`exam_in_progress`).
+ */
 function SituationCell({ entry }: { entry: RosterEntry }) {
+  const status = studentStatus(entry.student);
+  const held = entry.heldElsewhere;
   return (
     <Stack gap={4}>
-      <StatusText status={studentStatus(entry.student)} />
-      {entry.exam && <PresenceText exam={entry.exam} />}
+      {!(held && status.kind === 'eligible') && <StatusText status={status} />}
+      {held && <StatusText status={{ kind: 'blocked', label: heldElsewhereLabel(held) }} />}
+      {entry.present && <PresenceText status={entry.exam?.status ?? 'IN_PROGRESS'} />}
     </Stack>
   );
 }
@@ -201,8 +212,15 @@ interface ActionHandlers {
    * arrives: the link only takes the focus if the user has not moved it elsewhere.
    */
   onConfirmed: (student: StudentView, exam: ExamView, button: HTMLButtonElement | null) => void;
-  onFailed: (student: StudentView, error: unknown) => void;
+  /** `button` as in `onConfirmed`. */
+  onFailed: (student: StudentView, error: unknown, button: HTMLButtonElement | null) => void;
   onStart: (student: StudentView) => void;
+  /**
+   * True once for the student whose attendance was just refused while the focus was on its
+   * "Confirmar presença": the reloaded row brings "Abrir exame" of the exam that holds the
+   * student in another event (RN005), and that link takes the focus left on the page.
+   */
+  takeRefusedFocus: (studentId: string) => boolean;
 }
 
 interface ConfirmButtonProps extends ActionHandlers {
@@ -228,7 +246,7 @@ function ConfirmButton({ event, student, onConfirmed, onFailed, onStart }: Confi
       onConfirmed(student, exam, buttonRef.current);
     } catch (error) {
       busy.current = false;
-      onFailed(student, error);
+      onFailed(student, error, buttonRef.current);
     }
   };
 
@@ -245,29 +263,31 @@ function ConfirmButton({ event, student, onConfirmed, onFailed, onStart }: Confi
   );
 }
 
-function OpenExamLink({
-  event,
-  student,
-  takeFocus,
-}: {
-  event: ExamEvent;
-  student: StudentView;
-  takeFocus: (studentId: string) => boolean;
-}) {
+interface OpenExamLinkProps {
+  /** `examPath` of the exam. */
+  to: string;
+  /** Accessible name: `Abrir exame de {aluno}` (+ ` no evento {nome}` for another event). */
+  label: string;
+  /** Asked at every render: true once when the link should take the focus. */
+  takeFocus: () => boolean;
+}
+
+/** "Abrir exame": a link drawn as a button, to the exam screen (§ 6.4). */
+function OpenExamLink({ to, label, takeFocus }: OpenExamLinkProps) {
   const ref = useRef<HTMLAnchorElement>(null);
   // Every render: the pending focus may arrive with any of them, and is consumed once.
   useEffect(() => {
-    if (takeFocus(student.id)) ref.current?.focus();
+    if (takeFocus()) ref.current?.focus();
   });
   return (
     <Button
       ref={ref}
       component={Link}
-      to={examPath(event.id, student.id)}
+      to={to}
       variant="outline"
       size="sm"
       leftSection={<IconClipboardList size={18} aria-hidden />}
-      aria-label={`Abrir exame de ${student.full_name}`}
+      aria-label={label}
     >
       Abrir exame
     </Button>
@@ -280,12 +300,30 @@ interface RowActionProps extends ActionHandlers {
 }
 
 function RowAction({ event, entry, ...handlers }: RowActionProps) {
+  const { student } = entry;
+  const held = entry.heldElsewhere && heldEvent(entry.heldElsewhere);
   const action = rosterAction(entry, event);
   if (action === 'confirm') {
-    return <ConfirmButton event={event} student={entry.student} {...handlers} />;
+    return <ConfirmButton event={event} student={student} {...handlers} />;
   }
   if (action === 'open') {
-    return <OpenExamLink event={event} student={entry.student} takeFocus={handlers.takeFocus} />;
+    return (
+      <OpenExamLink
+        to={examPath(event.id, student.id)}
+        label={`Abrir exame de ${student.full_name}`}
+        takeFocus={() => handlers.takeFocus(student.id)}
+      />
+    );
+  }
+  // The exam that holds the student in another event (RN005, #198): open or closed event here.
+  if (action === 'openElsewhere' && held) {
+    return (
+      <OpenExamLink
+        to={examPath(held.id, student.id)}
+        label={`Abrir exame de ${student.full_name} no evento ${held.name}`}
+        takeFocus={() => handlers.takeRefusedFocus(student.id)}
+      />
+    );
   }
   return null;
 }
@@ -426,6 +464,9 @@ function EventRoster({ event, created, onCreated, titleRef }: EventRosterProps) 
   // The last "Confirmar presença" clicked: with two confirmations in flight, only it may
   // take the focus when the focus has fallen to the page body.
   const lastStarted = useRef<string | null>(null);
+  // The student whose refused "Confirmar presença" had the focus (see `takeRefusedFocus`).
+  // Kept until the reloaded row brings the link or another confirmation starts.
+  const refusedFocus = useRef<string | null>(null);
 
   // Runs after the children's effects: the link had its chance; it does not wait for a
   // row hidden by the search or the filter.
@@ -485,7 +526,7 @@ function EventRoster({ event, created, onCreated, titleRef }: EventRosterProps) 
 
   const beltsById = new Map((belts.data ?? []).map((belt) => [belt.id, belt]));
   const found = searchRoster(
-    buildRoster(students.data, mergeCreatedExams(exams.data, created)),
+    buildRoster(students.data, mergeCreatedExams(exams.data, created), event.id),
     query,
   );
   const counts = countByFilter(found);
@@ -501,6 +542,7 @@ function EventRoster({ event, created, onCreated, titleRef }: EventRosterProps) 
       setFailure(null);
       setConfirmed(null);
       pendingFocus.current = null;
+      refusedFocus.current = null;
       lastStarted.current = student.id;
     },
     onConfirmed: (student, exam, button) => {
@@ -515,10 +557,22 @@ function EventRoster({ event, created, onCreated, titleRef }: EventRosterProps) 
       onCreated(exam);
       setConfirmed(student);
     },
-    onFailed: (student, error) => {
+    onFailed: (student, error, button) => {
       // Someone else confirmed first: the reloaded list already shows "Abrir exame".
       if (isAlreadyConfirmed(error)) return;
+      // The refusal reloads the students (`useConfirmAttendance`). If the student is held by an
+      // exam in progress in another event (RN005, a list read before it), the row turns into
+      // "Abrir exame" of that exam, and the focus left on the button follows to it.
+      const active = document.activeElement;
+      const lost =
+        (active === null || active === document.body) && lastStarted.current === student.id;
+      if ((button !== null && active === button) || lost) refusedFocus.current = student.id;
       setFailure({ studentName: student.full_name, message: errorMessage(error) });
+    },
+    takeRefusedFocus: (studentId) => {
+      if (refusedFocus.current !== studentId) return false;
+      refusedFocus.current = null;
+      return focusIsLost();
     },
   };
 

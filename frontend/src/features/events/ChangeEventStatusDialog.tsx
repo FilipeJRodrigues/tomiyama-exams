@@ -1,12 +1,19 @@
 import { Alert, Button, Group, Modal, Stack, Text } from '@mantine/core';
-import { IconAlertCircle } from '@tabler/icons-react';
-import { useEffect, useState, type Ref } from 'react';
+import { IconAlertCircle, IconAlertTriangle } from '@tabler/icons-react';
+import { useEffect, useState, type ReactNode, type Ref } from 'react';
 
 import { ApiError, errorMessage } from '../../api/client';
-import { useUpdateEvent } from '../../api/queries';
+import { useEventInProgressCount, useUpdateEvent, type InProgressCount } from '../../api/queries';
 import type { ExamEvent } from '../../api/types';
 import { useSendLock } from '../../lib/sendLock';
-import { nextStatus, statusChangeQuestion, statusChangeTexts } from './eventStatusChange';
+import { LoadingState } from '../students/screenStates';
+import {
+  closingRefusal,
+  nextStatus,
+  statusChangeQuestion,
+  statusChangeTexts,
+  type StatusChangeTexts,
+} from './eventStatusChange';
 
 interface Props {
   ref?: Ref<HTMLDivElement>;
@@ -25,12 +32,101 @@ interface Props {
   onClosed: () => void;
 }
 
+interface ContentProps {
+  event: ExamEvent;
+  /** The exams in progress of the event to close; `null` when reopening (nothing to read). */
+  check: InProgressCount | null;
+  texts: StatusChangeTexts;
+  sending: boolean;
+  /** The last refusal of the `PUT`, or `null`. */
+  error: unknown;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+/**
+ * The question and the buttons. Closing waits for the count of exams in progress, with no way
+ * to confirm meanwhile; with any, only the API's refusal and "Fechar" (#198). The first button
+ * is the same element in every state ("Cancelar", then "Fechar"): the focus the dialog gives
+ * it at the opening stays on it when the count arrives.
+ */
+function StatusChangeContent({
+  event,
+  check,
+  texts,
+  sending,
+  error,
+  onCancel,
+  onConfirm,
+}: ContentProps) {
+  const loading = check?.state === 'loading';
+  const inProgress = check?.state === 'ready' ? check.count : 0;
+  const refused = inProgress > 0;
+  const hasError = error !== null && error !== undefined;
+
+  let body: ReactNode;
+  if (loading) {
+    body = <LoadingState label="Carregando exames do evento…" />;
+  } else if (refused) {
+    body = (
+      <Alert
+        color="orange"
+        variant="light"
+        role="alert"
+        icon={<IconAlertTriangle aria-hidden />}
+        style={{ overflowWrap: 'anywhere' }}
+      >
+        {closingRefusal(inProgress)}
+      </Alert>
+    );
+  } else {
+    body = <Text style={{ overflowWrap: 'anywhere' }}>{statusChangeQuestion(event)}</Text>;
+  }
+
+  return (
+    <Stack gap="md">
+      {body}
+      {hasError && !refused && (
+        <Alert
+          color="red"
+          variant="light"
+          role="alert"
+          icon={<IconAlertCircle aria-hidden />}
+          title={
+            error instanceof ApiError && error.status === 403 ? 'Sem permissão' : texts.failure
+          }
+        >
+          {errorMessage(error)}
+        </Alert>
+      )}
+      <Group justify="flex-end" gap="sm">
+        <Button variant="default" onClick={onCancel} disabled={sending} data-autofocus>
+          {refused ? 'Fechar' : 'Cancelar'}
+        </Button>
+        {!loading && !refused && (
+          <Button loading={sending} onClick={onConfirm}>
+            {texts.action}
+          </Button>
+        )}
+      </Group>
+    </Stack>
+  );
+}
+
+/** Closing: counts the exams in progress, once per opening (mounted with it). */
+function ClosingContent(props: Omit<ContentProps, 'check'>) {
+  const check = useEventInProgressCount(props.event.id);
+  return <StatusChangeContent {...props} check={check} />;
+}
+
 /**
  * Confirmation of "Encerrar" / "Reabrir" (§ 6.5, RN016): `PUT /events/{id}` with the name of
  * the event and the other status, the same body as the edit form (the date never changes and
- * is not sent). Closing blocks attendance and marking; the sensei still decides the exams in
- * progress (RN008a). The API decides; its message stays in the dialog (403, 404 of an event
- * deleted meanwhile, 503) and a new try may go.
+ * is not sent). Closing blocks attendance and marking. An open event with exams in progress is
+ * not closed (RN008a, #198): before offering "Encerrar", the dialog counts them
+ * (`GET /events/{id}/exams`) and, with any, says so and offers only "Fechar". A failed read
+ * leaves the confirmation as before. The API decides; its message stays in the dialog (403,
+ * 404 of an event deleted meanwhile, 409 of exams in progress, 503) and a new try may go.
  *
  * Self-contained, for any screen with an event (events list, exam day): it sends the request
  * itself, with one request at a time (`useSendLock`, also while it fades out after a change
@@ -53,12 +149,15 @@ export function ChangeEventStatusDialog({
   const [shown, setShown] = useState<ExamEvent | null>(opened ? event : null);
   const [error, setError] = useState<unknown>(null);
   const [wasOpened, setWasOpened] = useState(opened);
+  // Counts the openings: each one counts the exams in progress again (the content remounts).
+  const [opening, setOpening] = useState(0);
   // A new opening starts from the event as it is now, without the error of the previous one.
   if (opened !== wasOpened) {
     setWasOpened(opened);
     if (opened) {
       setShown(event);
       setError(null);
+      setOpening((count) => count + 1);
     }
   } else if (opened && event !== null && event.id !== shown?.id) {
     setShown(event);
@@ -101,7 +200,13 @@ export function ChangeEventStatusDialog({
   };
 
   const texts = statusChangeTexts(shown ? nextStatus(shown.status) : 'CLOSED');
-  const hasError = error !== null && error !== undefined;
+  const contentProps = {
+    texts,
+    sending,
+    error,
+    onCancel: requestClose,
+    onConfirm: confirm,
+  };
 
   return (
     <Modal
@@ -117,32 +222,12 @@ export function ChangeEventStatusDialog({
       onExitTransitionEnd={closed}
       closeButtonProps={{ 'aria-label': 'Fechar', disabled: sending }}
     >
-      {shown && (
-        <Stack gap="md">
-          <Text style={{ overflowWrap: 'anywhere' }}>{statusChangeQuestion(shown)}</Text>
-          {hasError && (
-            <Alert
-              color="red"
-              variant="light"
-              role="alert"
-              icon={<IconAlertCircle aria-hidden />}
-              title={
-                error instanceof ApiError && error.status === 403 ? 'Sem permissão' : texts.failure
-              }
-            >
-              {errorMessage(error)}
-            </Alert>
-          )}
-          <Group justify="flex-end" gap="sm">
-            <Button variant="default" onClick={requestClose} disabled={sending} data-autofocus>
-              Cancelar
-            </Button>
-            <Button loading={sending} onClick={confirm}>
-              {texts.action}
-            </Button>
-          </Group>
-        </Stack>
-      )}
+      {shown &&
+        (nextStatus(shown.status) === 'CLOSED' ? (
+          <ClosingContent key={`${shown.id}:${String(opening)}`} event={shown} {...contentProps} />
+        ) : (
+          <StatusChangeContent event={shown} check={null} {...contentProps} />
+        ))}
     </Modal>
   );
 }
