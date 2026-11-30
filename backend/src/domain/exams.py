@@ -8,6 +8,12 @@ sensei's decision (RN008, RN009) can tell whether it changed since then.
 
 The exam sheet (RN006, RN007) holds the items of the target belt in one
 requirement profile only (``sheet_profile_id``): the profile of the exam's event.
+
+One exam in progress per student (RN005): the student carries a marker with
+the id of that exam and, since #198, the id of its event
+(``InProgressMarker``). The attendance refused because of it names that event
+(``in_progress_elsewhere_message``), and the student list shows it
+(``in_progress_view``), so the exam-day screen knows the student is held.
 """
 
 import uuid
@@ -17,6 +23,7 @@ from datetime import date
 from enum import StrEnum
 from typing import Any
 
+from domain import dates
 from domain.belts import Belt
 from domain.eligibility import ExamKind, evaluate
 from domain.errors import ValidationError
@@ -27,7 +34,16 @@ from domain.students import MSG_STUDENT_NOT_FOUND as MSG_STUDENT_NOT_FOUND
 from domain.students import Student
 
 MSG_ALREADY_CONFIRMED = "Presença já confirmada neste evento"
+# Without the event: the decision refused by another exam's marker (data from
+# before the marker existed), and the attendance when the marker points to an
+# exam or event that no longer exists (RN005).
 MSG_IN_PROGRESS_ELSEWHERE = "O aluno já tem um exame em andamento em outro evento."
+# The attendance refused by the marker, naming the event of the exam that
+# holds the student (RN005, decision of 2026-11-30, #198).
+MSG_IN_PROGRESS_AT_EVENT = (
+    "O aluno já tem um exame em andamento no evento {name} ({date})."
+    " Decida esse exame ou remova a presença primeiro."
+)
 MSG_EXAM_NOT_FOUND = "Exame não encontrado"
 MSG_EVENT_CLOSED = "Evento encerrado"
 MSG_STUDENT_INACTIVE = "Aluno inativo não pode fazer exame"
@@ -97,6 +113,64 @@ class Exam:
             "source_belt_since": source.belt_since.isoformat() if source else None,
             "source_stripes": source.stripes if source else None,
         }
+
+
+@dataclass(frozen=True)
+class InProgressMarker:
+    """The student's exam in progress (RN005): one at a time.
+
+    ``event_id`` is None for markers written before #198, which kept only the
+    exam's id; the event is then found among the student's exams.
+    """
+
+    exam_id: str
+    event_id: str | None = None
+
+
+def count_in_progress(exams: Iterable[Exam]) -> int:
+    """Return how many of the exams are still in progress (waiting for the sensei)."""
+    return sum(1 for exam in exams if exam.status == ExamStatus.IN_PROGRESS)
+
+
+def in_progress_elsewhere_message(holding: ExamEvent | None) -> str:
+    """Return the message of an attendance refused by another exam in progress (RN005).
+
+    Names the event of the exam that holds the student, with its date as
+    ``dd/mm/aaaa`` (decision of 2026-11-30, #198). Without the event (the
+    marker points to an exam or an event that no longer exists), the message
+    without it.
+    """
+    if holding is None:
+        return MSG_IN_PROGRESS_ELSEWHERE
+    return MSG_IN_PROGRESS_AT_EVENT.format(
+        name=holding.name, date=dates.format_br(holding.exam_date)
+    )
+
+
+def in_progress_view(
+    marker: InProgressMarker | None, holding: ExamEvent | None
+) -> dict[str, Any] | None:
+    """Return the ``exam_in_progress`` field of a student in ``GET /students`` (RN005, #198).
+
+    None without an exam in progress. Otherwise the exam and its event, in any
+    event (open, closed or the one on the screen, which tells them apart by
+    ``event_id``). When the event could not be found (a marker from before
+    #198 whose exam is missing, or an event that no longer exists), what is
+    unknown comes as None: the student is still held.
+
+    Args:
+        marker: The student's marker, with ``event_id`` already resolved for
+            the markers written before #198 when possible.
+        holding: The event of ``marker.event_id``, or None if it was not found.
+    """
+    if marker is None:
+        return None
+    return {
+        "exam_id": marker.exam_id,
+        "event_id": marker.event_id,
+        "event_name": holding.name if holding else None,
+        "event_date": holding.exam_date.isoformat() if holding else None,
+    }
 
 
 def sheet_profile_id(event: ExamEvent) -> str:

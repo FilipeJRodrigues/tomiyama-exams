@@ -6,7 +6,8 @@ GSI ``by_student`` (PK ``student_id``, SK ``event_id``) for a student's history.
 Two transactions write here: the attendance (``create_exam``, RN005) and the
 sensei's decision (``decide_exam``, RN008–RN010). Together they keep at most
 one exam in progress per student through the ``exam_in_progress_id`` marker on
-the student (RN005).
+the student (RN005), written and removed with ``exam_in_progress_event_id``
+(the exam's event, since #198).
 
 Every read by key here is strongly consistent (``ConsistentRead=True``): the
 exam read by the handlers (``get_exam``) and the re-reads that pick the error
@@ -42,7 +43,7 @@ from domain.errors import (
     ServiceUnavailableError,
     ValidationError,
 )
-from domain.events import EventStatus
+from domain.events import EventStatus, ExamEvent
 from domain.exams import (
     MSG_ALREADY_CONFIRMED,
     MSG_EVENT_CLOSED,
@@ -57,13 +58,18 @@ from domain.exams import (
     Exam,
     ExamStatus,
     Graduation,
+    InProgressMarker,
+    in_progress_elsewhere_message,
 )
 from domain.settings import SETTINGS_ID
 from domain.students import Student
+from repository import events as event_repo
+from repository.students import in_progress_marker
 from repository.tables import (
     EVENTS_TABLE_ENV,
     EXAM_COUNT,
     EXAM_IN_PROGRESS,
+    EXAM_IN_PROGRESS_EVENT,
     EXAMS_TABLE_ENV,
     SETTINGS_TABLE_ENV,
     STUDENTS_TABLE_ENV,
@@ -175,11 +181,24 @@ def get_exam(event_id: str, student_id: str) -> Exam | None:
     return _from_item(item) if item else None
 
 
-def list_by_event(event_id: str) -> list[Exam]:
-    """Return every exam of an event (follows ``LastEvaluatedKey``)."""
+def list_by_event(event_id: str, *, consistent: bool = False) -> list[Exam]:
+    """Return every exam of an event (follows ``LastEvaluatedKey``).
+
+    Args:
+        event_id: The event.
+        consistent: Read with ``ConsistentRead=True`` (the table's key, not
+            an index, so DynamoDB allows it): an exam written a moment ago
+            is already there. Used where the answer decides a refusal, such
+            as closing the event (RN016, #198); the lists stay eventual.
+
+    Raises:
+        ServiceUnavailableError: If the exams table kept throttling (503).
+    """
+    options: dict[str, Any] = {"ConsistentRead": True} if consistent else {}
     items = paginate(
         table(EXAMS_TABLE_ENV).query,
         KeyConditionExpression=Key("event_id").eq(event_id),
+        **options,
     )
     return [_from_item(item) for item in items]
 
@@ -202,13 +221,58 @@ def list_by_student(student_id: str) -> list[Exam]:
     return [_from_item(item) for item in items]
 
 
+def resolve_marker(student_id: str, marker: InProgressMarker) -> InProgressMarker:
+    """Return the marker with the event of its exam, looked up if it was written before #198.
+
+    A marker written since #198 already has the event and is returned as is,
+    with no read. One written before keeps only the exam's id: the student's
+    exams are read from the ``by_student`` index (one query, eventually
+    consistent) and the event is that of the exam with the marker's id. Those
+    exams were confirmed long ago, so the index already has them. If none
+    has that id, ``event_id`` stays None.
+
+    Raises:
+        ServiceUnavailableError: If the index kept throttling (503).
+    """
+    if marker.event_id is not None:
+        return marker
+    for exam in list_by_student(student_id):
+        if exam.id == marker.exam_id:
+            return InProgressMarker(exam_id=marker.exam_id, event_id=exam.event_id)
+    return marker
+
+
+def holding_event(student_id: str, marker: InProgressMarker) -> ExamEvent | None:
+    """Return the event of the exam that holds the student (RN005), or None.
+
+    The event comes from the marker (``resolve_marker``). The exam and the
+    event are then read by key and strongly consistent: right after a
+    concurrent attendance the exam and the marker were written a moment ago,
+    and no read may miss them (#78). None when the marker points to an exam
+    that no longer exists (or is another exam) or to an event that no longer
+    exists.
+
+    Raises:
+        ServiceUnavailableError: If a read kept throttling (503).
+    """
+    event_id = resolve_marker(student_id, marker).event_id
+    if event_id is None:
+        return None
+    key = {"event_id": event_id, "student_id": student_id}
+    exam_item = get_item_or_busy(table(EXAMS_TABLE_ENV), key, ConsistentRead=True)
+    if not exam_item or exam_item.get("id") != marker.exam_id:
+        return None
+    return event_repo.get_event(event_id)
+
+
 def create_exam(exam: Exam, student: Student | None = None) -> None:
     """Insert the exam born from an attendance confirmation (RN005).
 
     One transaction writes the exam only if it does not exist yet, the event
     still exists and is open, and the student still exists, is active and has
     no exam in progress (no ``exam_in_progress_id``; the same transaction sets
-    it to the new exam's id, RN005). The same transaction adds 1 to
+    it to the new exam's id and ``exam_in_progress_event_id`` to its event,
+    RN005, #198). The same transaction adds 1 to
     ``exam_count`` on the event and on the student,
     the counter that the conditional deletes (RN016, RN018) and the guardian's
     graduation lock (RN013) read; the marker is what blocks a graduation edit
@@ -225,9 +289,9 @@ def create_exam(exam: Exam, student: Student | None = None) -> None:
 
     Raises:
         ConflictError: If the attendance was already confirmed, the student
-            has an exam in progress in another event, the student's graduation
-            changed meanwhile, or the transaction kept conflicting after every
-            retry.
+            has an exam in progress in another event (the message names that
+            event, ``holding_event``), the student's graduation changed
+            meanwhile, or the transaction kept conflicting after every retry.
         NotFoundError: If the event or the student was deleted meanwhile.
         ValidationError: If the event was closed or the student deactivated meanwhile.
         ServiceUnavailableError: If the transaction or the re-read of the event
@@ -300,7 +364,12 @@ def _attendance_items(exam: Exam, student: Student | None) -> list[dict[str, Any
     student_condition = (
         f"attribute_exists(id) AND active = :true AND attribute_not_exists({EXAM_IN_PROGRESS})"
     )
-    student_values: dict[str, Any] = {":one": 1, ":true": True, ":exam_id": exam.id}
+    student_values: dict[str, Any] = {
+        ":one": 1,
+        ":true": True,
+        ":exam_id": exam.id,
+        ":event_id": exam.event_id,
+    }
     if student is not None:
         # Same serialization as repository.students._to_item.
         student_condition += (
@@ -334,7 +403,10 @@ def _attendance_items(exam: Exam, student: Student | None) -> list[dict[str, Any
             "Update": {
                 "TableName": table(STUDENTS_TABLE_ENV).name,
                 "Key": {"id": exam.student_id},
-                "UpdateExpression": f"SET {EXAM_IN_PROGRESS} = :exam_id ADD {EXAM_COUNT} :one",
+                "UpdateExpression": (
+                    f"SET {EXAM_IN_PROGRESS} = :exam_id, {EXAM_IN_PROGRESS_EVENT} = :event_id"
+                    f" ADD {EXAM_COUNT} :one"
+                ),
                 "ConditionExpression": student_condition,
                 "ExpressionAttributeValues": student_values,
             }
@@ -355,9 +427,10 @@ def _condition_error(
     over the other reasons; for the event and the student the item is read
     again to tell "deleted" (404) from "closed"/"inactive" (400) and, for the
     student, from "exam in progress in another event" and "graduation
-    changed" (both 409). Returns None when no condition failed (e.g. only a
-    transaction conflict). The re-reads are strongly consistent, so they see
-    the concurrent write that made the condition fail.
+    changed" (both 409). The exam in progress is named by its event
+    (``holding_event``, #198). Returns None when no condition failed (e.g.
+    only a transaction conflict). The re-reads are strongly consistent, so
+    they see the concurrent write that made the condition fail.
 
     Raises:
         ServiceUnavailableError: If a re-read kept throttling (503).
@@ -379,8 +452,10 @@ def _condition_error(
             return NotFoundError(MSG_STUDENT_NOT_FOUND)
         if not item.get("active", True):
             return ValidationError(MSG_STUDENT_INACTIVE)
-        if item.get(EXAM_IN_PROGRESS):
-            return ConflictError(MSG_IN_PROGRESS_ELSEWHERE)
+        marker = in_progress_marker(item)
+        if marker is not None:
+            holding = holding_event(exam.student_id, marker)
+            return ConflictError(in_progress_elsewhere_message(holding))
         if student is None:
             return ValidationError(MSG_STUDENT_INACTIVE)
         return ConflictError(MSG_STUDENT_CHANGED)
@@ -430,11 +505,11 @@ def _decision_items(
         }
     }
     condition, values = _graduation_condition(expected)
-    # The marker is removed only if it is this exam's, or absent (exams
-    # confirmed before the marker existed); never another exam's (RN005).
+    # The marker (and its event, #198) is removed only if it is this exam's, or
+    # absent (exams confirmed before the marker existed); never another exam's (RN005).
     condition += f" AND (attribute_not_exists({EXAM_IN_PROGRESS}) OR {EXAM_IN_PROGRESS} = :exam_id)"
     values[":exam_id"] = decided.id
-    update = f"REMOVE {EXAM_IN_PROGRESS}"
+    update = f"REMOVE {EXAM_IN_PROGRESS}, {EXAM_IN_PROGRESS_EVENT}"
     if approved is not None:
         # Only the graduation fields: exam_count and the rest are kept.
         update = (
@@ -524,7 +599,8 @@ def decide_exam(decided: Exam, expected: Graduation, approved: Student | None) -
     progress and, at the same instant, checks that the student still has the
     graduation the decision was based on and that the one deciding is still
     the sensei in the settings (RN008). The student's ``UpdateItem`` removes
-    the ``exam_in_progress_id`` marker (only if it is this exam's or absent),
+    the ``exam_in_progress_id`` marker and ``exam_in_progress_event_id``
+    (only if the marker is this exam's or absent),
     freeing the student for another attendance (RN005); on approval it also
     writes the new belt, belt date and stripes (RN009). ``exam_count`` and
     every other attribute are kept. The event is not checked: a closed

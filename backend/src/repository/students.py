@@ -9,6 +9,10 @@ write, the item from before it (or none right after it was created), which
 answered a false 404 right after the ``POST``, used an old graduation as the
 optimistic lock (false 403/409) or saw a marker already removed by the
 decision (#78). ``get_names`` (``BatchGetItem``) and the lists stay eventual.
+
+The lists come in two forms: the students only (``list_all``,
+``list_by_owner``) and each student with its exam-in-progress marker
+(``list_with_markers``, for ``GET /students``, #198).
 """
 
 from collections.abc import Iterable
@@ -19,6 +23,7 @@ from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 from domain.errors import ConflictError, ForbiddenError, NotFoundError
+from domain.exams import InProgressMarker
 from domain.students import (
     MSG_GRADUATION_IN_PROGRESS,
     MSG_GRADUATION_LOCKED,
@@ -30,6 +35,7 @@ from domain.students import (
 from repository.tables import (
     EXAM_COUNT,
     EXAM_IN_PROGRESS,
+    EXAM_IN_PROGRESS_EVENT,
     NO_EXAMS_CONDITION,
     STUDENTS_TABLE_ENV,
     batch_get,
@@ -104,19 +110,49 @@ def get_names(student_ids: Iterable[str]) -> dict[str, str]:
     return {item["id"]: item["full_name"] for item in items}
 
 
-def list_all() -> list[Student]:
-    """Return every student (at most a few hundred items)."""
-    return [_from_item(item) for item in paginate(table(STUDENTS_TABLE_ENV).scan)]
+def in_progress_marker(item: dict[str, Any]) -> InProgressMarker | None:
+    """Return the exam-in-progress marker of a stored student, or None (RN005).
+
+    Markers written before #198 have no event id (``event_id`` None).
+    """
+    exam_id = item.get(EXAM_IN_PROGRESS)
+    if not exam_id:
+        return None
+    return InProgressMarker(exam_id=exam_id, event_id=item.get(EXAM_IN_PROGRESS_EVENT) or None)
 
 
-def list_by_owner(owner_id: str) -> list[Student]:
-    """Return the students registered by a guardian."""
-    items = paginate(
+def _scan_all() -> Iterable[dict[str, Any]]:
+    return paginate(table(STUDENTS_TABLE_ENV).scan)
+
+
+def _query_owner(owner_id: str) -> Iterable[dict[str, Any]]:
+    return paginate(
         table(STUDENTS_TABLE_ENV).query,
         IndexName=BY_OWNER_INDEX,
         KeyConditionExpression=Key("owner_id").eq(owner_id),
     )
-    return [_from_item(item) for item in items]
+
+
+def list_all() -> list[Student]:
+    """Return every student (at most a few hundred items)."""
+    return [_from_item(item) for item in _scan_all()]
+
+
+def list_by_owner(owner_id: str) -> list[Student]:
+    """Return the students registered by a guardian."""
+    return [_from_item(item) for item in _query_owner(owner_id)]
+
+
+def list_with_markers(
+    owner_id: str | None = None,
+) -> list[tuple[Student, InProgressMarker | None]]:
+    """Return the students, each with its exam-in-progress marker (None without one).
+
+    The same reads as ``list_all`` (``owner_id`` None) and ``list_by_owner``:
+    the marker is in the student's item, so it costs nothing more.
+    """
+    items = _scan_all() if owner_id is None else _query_owner(owner_id)
+    return [(_from_item(item), in_progress_marker(item)) for item in items]
 
 
 def create_student(student: Student) -> None:

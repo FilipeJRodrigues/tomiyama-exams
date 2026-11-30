@@ -120,6 +120,10 @@ NO_EXAMS_CONDITION = f"attribute_not_exists({EXAM_COUNT}) OR {EXAM_COUNT} = :zer
 # decision transaction (RN008). Not a model field: ``replace_fields`` keeps it.
 # Exams confirmed before it existed (dev only) have no marker.
 EXAM_IN_PROGRESS = "exam_in_progress_id"
+# Id of the event of that exam, written and removed with the marker since #198,
+# so the student list and the refused attendance name the event without a read
+# per student. Markers written before #198 (dev only) have only the exam's id.
+EXAM_IN_PROGRESS_EVENT = "exam_in_progress_event_id"
 
 # Answers counter kept on requirements by the marking transactions (RN006):
 # +1 with the first answer of an (exam, item), -1 when it is unmarked.

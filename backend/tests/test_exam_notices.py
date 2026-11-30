@@ -339,6 +339,15 @@ def _set_status(exam_event: ExamEvent, status: str) -> None:
     assert response["statusCode"] == 200, response["body"]
 
 
+def _close_as_before_198(exam_event: ExamEvent) -> None:
+    """Close the event straight in the table, as ``PUT /events/{id}`` allowed until #198.
+
+    Since #198 an open event with exams in progress is not closed (RN016); events
+    closed that way before it are still in the data.
+    """
+    event_repo.save_event(replace(exam_event, status=EventStatus.CLOSED))
+
+
 def _edit_student(student_id: str = STUDENT_ID, **changes: Any) -> None:
     stored = student_repo.get_student(student_id)
     assert stored is not None
@@ -445,7 +454,7 @@ def test_rn019_route_exam_in_progress_in_a_closed_event_removes_every_notice(
     academy: None,
 ) -> None:
     _confirm(MARCH)
-    _set_status(MARCH, "CLOSED")
+    _close_as_before_198(MARCH)
 
     assert _body(_get()) == []
 

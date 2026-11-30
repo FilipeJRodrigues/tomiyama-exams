@@ -260,9 +260,14 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
   calculados (RN003/RN004) e status "Em andamento". Inelegível → erro com o motivo.
   Repetido → *"Presença já confirmada neste evento"* (409, inclusive em corrida simultânea).
   **Um exame em andamento por vez** (decisão do responsável, 2026-11-02): se o aluno já
-  tem um exame "Em andamento" em outro evento, a presença é recusada com *"O aluno já tem
-  um exame em andamento em outro evento."* (409) e nada é gravado, inclusive em corrida
-  simultânea. A decisão do sensei (aprovado ou reprovado) libera o aluno para outro evento.
+  tem um exame "Em andamento" em outro evento, a presença é recusada com 409 e nada é
+  gravado, inclusive em corrida simultânea. A mensagem nomeia o evento desse exame, com a
+  data do evento: *"O aluno já tem um exame em andamento no evento {nome} ({dd/mm/aaaa}).
+  Decida esse exame ou remova a presença primeiro."*; se o exame ou o evento não existir
+  mais, vale a mensagem sem o evento, *"O aluno já tem um exame em andamento em outro
+  evento."* A lista de alunos mostra, para cada aluno, o exame em andamento e o evento
+  dele, para a tela avisar antes de confirmar *(decisão do responsável, 2026-11-30)*.
+  A decisão do sensei (aprovado ou reprovado) libera o aluno para outro evento.
   Enquanto o exame estiver em andamento, ninguém altera `current_belt_id`,
   `current_belt_since` ou `stripes` do aluno, nem examinador: *"Não é possível alterar a
   graduação com exame em andamento. Decida o exame primeiro."* (409), nada é gravado,
@@ -291,8 +296,11 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
 - **RN009 — Efeito da aprovação.** Exame de **faixa** aprovado: aluno passa à faixa-alvo,
   `current_belt_since` = data do evento, `stripes` = 0. Exame de **grau** aprovado:
   `stripes` + 1, faixa mantida. Reprovado: nada muda.
-- **RN008a — Evento encerrado.** Encerrar o evento bloqueia presença e marcação (RN016), mas
-  o sensei **ainda pode decidir** os exames em andamento desse evento.
+- **RN008a — Evento encerrado.** Encerrar o evento bloqueia presença e marcação (RN016).
+  Só se encerra evento **sem exame em andamento**: decida cada exame (ou remova a presença)
+  antes de encerrar (RN016). Os exames em andamento de eventos encerrados antes desta regra
+  continuam decidíveis: o sensei **ainda pode decidir** esses exames no evento encerrado,
+  e a decisão libera o aluno (RN005) *(decisão do responsável, 2026-11-30)*.
 - **RN010 — Decisão final.** Decidido, não se alteram respostas nem a decisão
   (*"Exame já decidido"*).
 - **RN011 — Certificado.** Só para exame **aprovado** (faixa **e** grau), em PDF (§ 7).
@@ -325,6 +333,12 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
   cores da faixa"* (403); reenviar o mesmo valor é aceito *(decisão do responsável, 2026-11-12)*.
 - **RN016 — Evento.** Só examinador gerencia. Encerrado bloqueia presença e marcação.
   Evento com exames não pode ser excluído (*"Evento possui exames registrados"*).
+  Evento aberto com algum exame em andamento não pode ser encerrado: *"Não é possível
+  encerrar o evento com exames em andamento. Decida ou remova a presença de 1 aluno
+  primeiro."* (ou *"… de N alunos primeiro."*; 409), e nada do pedido é gravado, inclusive
+  se a presença for confirmada no mesmo instante. Reabrir continua permitido, e reenviar
+  "encerrado" para um evento já encerrado (renomear) é aceito *(decisão do responsável,
+  2026-11-30)*.
   O evento escolhe o perfil de requisitos (§ 3.2.1; padrão: o principal): o perfil precisa
   existir (*"Perfil de requisitos não encontrado"*, 404) e estar pronto (*"O perfil ainda está
   sendo copiado. Aguarde o fim da cópia para usá-lo em um evento."*, 409; perfil em exclusão:

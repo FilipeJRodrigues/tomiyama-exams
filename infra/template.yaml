@@ -605,6 +605,10 @@ Resources:
             Method: PUT
 
   # Students
+  # The list carries each student's exam in progress (RN005, #198): one
+  # BatchGetItem of the events of the markers (names and dates) and, only for
+  # markers written before #198 (just the exam's id), one Query per student on
+  # the by_student index to find the exam's event.
   ListStudentsFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -614,6 +618,13 @@ Resources:
             TableName: !Ref BeltsTable
         - DynamoDBReadPolicy:
             TableName: !Ref StudentsTable
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:BatchGetItem
+              Resource: !GetAtt EventsTable.Arn
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub ${ExamsTable.Arn}/index/by_student
       Events:
         Api:
           Type: HttpApi
@@ -1184,6 +1195,8 @@ Resources:
             TableName: !Ref EventsTable
         # A change of profile is refused once the event has exams: Query in
         # Exams for the early answer (the write is conditioned on exam_count).
+        # Closing an open event counts its exams in progress with a strongly
+        # consistent Query in Exams, the write conditioned on exam_count (#198).
         - Statement:
             - Effect: Allow
               Action: dynamodb:Query
@@ -1231,14 +1244,20 @@ Resources:
             TableName: !Ref BeltsTable
         # TransactWriteItems: Put in Exams + conditional Update (ADD exam_count)
         # in Events + conditional Update in Students (ADD exam_count and SET
-        # the exam-in-progress marker exam_in_progress_id only while absent,
-        # RN005). GetItem afterwards to translate a failed condition.
+        # the exam-in-progress marker exam_in_progress_id, with its event, only
+        # while absent, RN005). GetItem afterwards to translate a failed
+        # condition; the refusal names the event of the exam in progress, and
+        # a marker written before #198 (just the exam's id) finds it with a
+        # Query on the by_student index.
         - Statement:
             - Effect: Allow
               Action:
                 - dynamodb:GetItem
                 - dynamodb:PutItem
               Resource: !GetAtt ExamsTable.Arn
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub ${ExamsTable.Arn}/index/by_student
             - Effect: Allow
               Action:
                 - dynamodb:GetItem

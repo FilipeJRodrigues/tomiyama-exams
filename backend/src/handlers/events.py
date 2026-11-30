@@ -4,7 +4,8 @@
 - ``POST /events``: create (``status`` defaults to ``OPEN``, ``profile_id`` to
   the main requirement profile).
 - ``GET /events/{id}``: read one event.
-- ``PUT /events/{id}``: edit ``name`` and ``status`` (reopening is allowed);
+- ``PUT /events/{id}``: edit ``name`` and ``status`` (reopening is allowed;
+  closing an open event only without exams in progress, #198);
   ``exam_date`` is immutable; ``profile_id`` changes only while the event has
   no exams.
 - ``DELETE /events/{id}``: remove an event without exams.
@@ -15,7 +16,8 @@ of 2026-11-12): the profile must exist (404) and be ``READY`` (409).
 Order of the refusals of ``PUT /events/{id}``: 401/403, invalid id or event
 not found (404), body or field invalid (400; the fields are checked against
 the stored event, e.g. the immutable date), new profile not found (404) or
-not ready (409), event with exams (409). Nothing is written in any of them.
+not ready (409), event with exams (409, change of profile), closing with
+exams in progress (409). Nothing is written in any of them.
 """
 
 import logging
@@ -23,12 +25,14 @@ from typing import Any
 
 from domain import dates
 from domain import events as event_rules
+from domain import exams as exam_rules
 from domain import requirement_profiles as profile_rules
 from domain.errors import ConflictError, NotFoundError
 from domain.events import (
     MSG_EVENT_HAS_EXAMS,
     MSG_EVENT_NOT_FOUND,
     MSG_EVENT_PROFILE_LOCKED,
+    MSG_EVENT_TRY_AGAIN,
     ExamEvent,
 )
 from handlers.http import (
@@ -71,6 +75,46 @@ def _check_profile(profile_id: str) -> None:
     event_rules.check_profile_usable(profile)
 
 
+def _ensure_no_exam_in_progress(event_id: str) -> None:
+    """Refuse closing while some exam of the event is in progress (RN008a, RN016; #198).
+
+    Counts every exam of the event still ``IN_PROGRESS``, old ones without the
+    student's marker included, from a strongly consistent query: an exam
+    confirmed a moment ago is counted.
+
+    Raises:
+        ConflictError: If some exam is in progress, with how many.
+        ServiceUnavailableError: If the exams table kept throttling (503).
+    """
+    exams = exam_repo.list_by_event(event_id, consistent=True)
+    event_rules.ensure_can_close(exam_rules.count_in_progress(exams))
+
+
+def _close_event(updated: ExamEvent) -> None:
+    """Write the edit that takes the event from open to closed, without exams in progress.
+
+    ``exam_count`` is read before the exams are counted, and the write is
+    conditioned on it: an attendance confirmed between the count and the
+    write adds 1 to it in the same transaction as its exam, so the write is
+    refused, the exams are counted again and the answer is the 409 with the
+    new count. Nothing of the edit is written in a refusal.
+
+    Raises:
+        ConflictError: If some exam is in progress, or the counter changed
+            with no exam in progress by the second count (409 "try again").
+        NotFoundError: If the event was deleted meanwhile.
+        ServiceUnavailableError: If a read or the write kept throttling (503).
+    """
+    exam_count = event_repo.get_exam_count(updated.id)
+    _ensure_no_exam_in_progress(updated.id)
+    if event_repo.close_event(updated, exam_count):
+        return
+    _ensure_no_exam_in_progress(updated.id)
+    # The counter moved, but nothing is in progress any more (e.g. the new exam
+    # was decided at once): the request may simply be repeated.
+    raise ConflictError(MSG_EVENT_TRY_AGAIN)
+
+
 @api_handler
 def list_events(event: Event, context: Any) -> Response:
     """List events from the most recent to the oldest."""
@@ -104,20 +148,28 @@ def get_event(event: Event, context: Any) -> Response:
 
 @api_handler
 def update_event(event: Event, context: Any) -> Response:
-    """Edit an event's name, status and, while it has no exams, requirement profile."""
+    """Edit an event's name, status and, while it has no exams, requirement profile.
+
+    Closing an open event is refused while it has exams in progress (RN016,
+    #198); that refusal comes after the profile's.
+    """
     user = current_user(event)
     require_examiner(user)
     existing = _get_or_404(path_param(event, "id", not_found=MSG_EVENT_NOT_FOUND))
     updated = event_rules.update_event(existing, json_body(event), now_iso=dates.utc_now_iso())
-    if updated.profile_id == existing.profile_id:
-        event_repo.save_event(updated)
-    else:
+    if updated.profile_id != existing.profile_id:
         _check_profile(updated.profile_id)
         # Quick answer for exams already visible; the condition on
         # ``exam_count`` in the write is what guarantees it under concurrency.
+        # Without exams there is none in progress either, so this write also
+        # covers a closing in the same request.
         if exam_repo.event_has_exams(existing.id):
             raise ConflictError(MSG_EVENT_PROFILE_LOCKED)
         event_repo.change_event_profile(updated)
+    elif event_rules.is_closing(existing, updated):
+        _close_event(updated)
+    else:
+        event_repo.save_event(updated)
     logger.info(
         "Event %s updated by %s (status %s, profile %s)",
         updated.id,

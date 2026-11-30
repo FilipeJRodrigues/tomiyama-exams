@@ -18,6 +18,12 @@ rules are kept by the writes themselves, not by an earlier read (#144):
   afterwards finds every event that uses it: no event can be written with
   that profile after the status changed. The main profile is not stored and
   is never deleted, so an event of the main profile needs no transaction.
+- **An open event is closed only without exams in progress** (RN016, #198).
+  The handler reads ``exam_count`` (``get_exam_count``) before counting the
+  exams in progress, and the closing write (``close_event``) is conditioned
+  on ``exam_count`` still being that value: an attendance confirmed after
+  the count adds 1 to it in its own transaction, so the closing is refused
+  and nothing is written.
 """
 
 import logging
@@ -49,6 +55,7 @@ from domain.requirement_profiles import MAIN_PROFILE_ID, MSG_PROFILE_NOT_FOUND
 from repository import requirement_profiles as profile_repo
 from repository.tables import (
     EVENTS_TABLE_ENV,
+    EXAM_COUNT,
     NO_EXAMS_CONDITION,
     THROTTLING_ERRORS,
     batch_get,
@@ -179,7 +186,9 @@ def save_event(event: ExamEvent) -> None:
 
     ``profile_id`` is not written (only ``change_event_profile`` writes it):
     an edit that read the event before a concurrent change of profile does
-    not undo that change, and an event with exams keeps its profile.
+    not undo that change, and an event with exams keeps its profile. The
+    passage from open to closed goes through ``close_event`` instead, which
+    also checks the exams in progress (RN016).
 
     Raises:
         NotFoundError: If the event was deleted meanwhile.
@@ -195,6 +204,72 @@ def save_event(event: ExamEvent) -> None:
             raise_if_throttled(exc, "UpdateItem on Events")
             raise
         raise NotFoundError(MSG_EVENT_NOT_FOUND) from exc
+
+
+def get_exam_count(event_id: str) -> int | None:
+    """Return the event's ``exam_count`` (None when absent or the event is missing).
+
+    Strongly consistent, only that attribute: the value the closing write
+    is conditioned on (``close_event``), read **before** the exams in
+    progress are counted.
+
+    Raises:
+        ServiceUnavailableError: If the table kept throttling (503).
+    """
+    item = get_item_or_busy(
+        table(EVENTS_TABLE_ENV),
+        {"id": event_id},
+        ProjectionExpression="#count",
+        ExpressionAttributeNames={"#count": EXAM_COUNT},
+        ConsistentRead=True,
+    )
+    if not item or EXAM_COUNT not in item:
+        return None
+    return int(item[EXAM_COUNT])
+
+
+def close_event(event: ExamEvent, exam_count: int | None) -> bool:
+    """Write the edit that closes the event, only while ``exam_count`` is still the one read.
+
+    The same rewrite as ``save_event`` (``profile_id`` left out), conditioned
+    on ``exam_count`` being ``exam_count`` (absent when None). The attendance
+    adds 1 to it in the same transaction that writes the exam (RN005), so an
+    exam confirmed after the caller counted the exams in progress makes the
+    write fail, and nothing of the edit is written (RN016, #198).
+
+    Args:
+        event: The event with the edit applied (status ``CLOSED``).
+        exam_count: ``get_exam_count`` read before the exams were counted.
+
+    Returns:
+        True if written; False if ``exam_count`` changed meanwhile (the
+        caller counts the exams in progress again).
+
+    Raises:
+        NotFoundError: If the event was deleted meanwhile.
+        ServiceUnavailableError: If the write or the re-read kept throttling (503).
+    """
+    fields = {key: value for key, value in event.to_dict().items() if key != _PROFILE_ID}
+    arguments = replace_fields(fields)
+    arguments["ExpressionAttributeNames"]["#count"] = EXAM_COUNT
+    if exam_count is None:
+        count_condition = "attribute_not_exists(#count)"
+    else:
+        count_condition = "#count = :count"
+        arguments["ExpressionAttributeValues"][":count"] = exam_count
+    try:
+        table(EVENTS_TABLE_ENV).update_item(
+            **arguments, ConditionExpression=f"attribute_exists(id) AND {count_condition}"
+        )
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise_if_throttled(exc, "UpdateItem on Events")
+            raise
+        # Strongly consistent: it sees the deletion that made the condition fail.
+        if get_item_or_busy(table(EVENTS_TABLE_ENV), {"id": event.id}, ConsistentRead=True):
+            return False
+        raise NotFoundError(MSG_EVENT_NOT_FOUND) from exc
+    return True
 
 
 def change_event_profile(event: ExamEvent) -> None:
