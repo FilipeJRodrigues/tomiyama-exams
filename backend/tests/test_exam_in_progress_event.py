@@ -191,10 +191,11 @@ def test_rn005_view_is_null_without_marker_and_filled_with_one() -> None:
         "event_name": "Exame março/2027",
         "event_date": "2027-03-01",
     }
-    # Event not found: the student is still held, what is unknown is null.
+    # Event not found: the student is still held; the event's fields, its id
+    # included, are null.
     assert in_progress_view(marker, None) == {
         "exam_id": "exam-1",
-        "event_id": MARCH.id,
+        "event_id": None,
         "event_name": None,
         "event_date": None,
     }
@@ -395,7 +396,7 @@ def test_rn005_list_with_marker_to_missing_event_keeps_the_student_held(
 
     assert views["Ana"]["exam_in_progress"] == {
         "exam_id": "exam-gone",
-        "event_id": "event-gone",
+        "event_id": None,
         "event_name": None,
         "event_date": None,
     }

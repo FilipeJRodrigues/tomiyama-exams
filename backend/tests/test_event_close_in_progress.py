@@ -6,6 +6,9 @@ without the student's marker included, from a strongly consistent query. The
 write is conditioned on the ``exam_count`` read before that count, so an
 attendance in between refuses it. Resending ``CLOSED`` for a closed event
 (renaming it) and reopening are still accepted; the profile's 409 comes first.
+The renaming of a closed event is written only while it is still closed, and
+both writes retry while a transaction holds the event item, answering 409
+"try again" if it persists.
 """
 
 import os
@@ -19,6 +22,7 @@ from botocore.client import BaseClient
 from conftest import (
     DYNAMODB_WRITES,
     EXAMINER,
+    DynamoStub,
     api_event,
     assert_service_busy,
     belt_id,
@@ -350,4 +354,131 @@ def test_rn016_throttled_count_is_503_and_writes_nothing(
     stub.active = False
 
     assert_service_busy(response, stub)
+    assert dynamodb_snapshot() == before
+
+
+# --- edit of an event already closed (renaming an old event) ---------------------------
+
+
+def _closed_before() -> None:
+    """``EVENT`` stored as closed (e.g. closed after every exam was decided)."""
+    event_repo.save_event(replace(EVENT, status=EventStatus.CLOSED))
+
+
+def test_rn016_renaming_closed_event_reopened_meanwhile_is_try_again(
+    students: list[Student], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another examiner reopens it between the read and the write, with no attendance yet."""
+    _closed_before()
+
+    def reopen() -> None:
+        assert _put({"name": EVENT.name, "status": "OPEN"})["statusCode"] == 200
+
+    triggered = _before_first_event_write(monkeypatch, reopen)
+
+    response = _close("Exame março/2027 (antigo)")
+
+    assert triggered
+    assert response["statusCode"] == 409, response["body"]
+    assert response_json(response) == {"message": MSG_EVENT_TRY_AGAIN}
+    stored = _event_item()
+    assert (stored["status"], stored["name"]) == ("OPEN", EVENT.name)
+    # Repeated, it is the closing of an open event without exams: written.
+    assert _close("Exame março/2027 (antigo)")["statusCode"] == 200
+    stored = _event_item()
+    assert (stored["status"], stored["name"]) == ("CLOSED", "Exame março/2027 (antigo)")
+
+
+def test_rn016_renaming_closed_event_deleted_meanwhile_is_404(
+    students: list[Student], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _closed_before()
+    triggered = _before_first_event_write(
+        monkeypatch, lambda: table(EVENTS_TABLE_ENV).delete_item(Key={"id": EVENT.id})
+    )
+
+    response = _close("Exame março/2027 (antigo)")
+
+    assert triggered
+    assert response["statusCode"] == 404, response["body"]
+    assert response_json(response) == {"message": MSG_EVENT_NOT_FOUND}
+    assert table(EVENTS_TABLE_ENV).get_item(Key={"id": EVENT.id}).get("Item") is None
+
+
+def test_rn016_renaming_closed_event_throttled_is_503_and_writes_nothing(
+    students: list[Student], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _closed_before()
+    before = dynamodb_snapshot()
+    stub = throttle_dynamodb(monkeypatch, "UpdateItem", EVENTS_TABLE_ENV)
+
+    response = _close("Exame março/2027 (antigo)")
+    stub.active = False
+
+    assert_service_busy(response, stub)
+    assert dynamodb_snapshot() == before
+
+
+# --- a transaction holding the event item -----------------------------------------------
+
+
+def _held_by_transactions(monkeypatch: pytest.MonkeyPatch, times: int | None) -> DynamoStub:
+    """Answer the edit's ``UpdateItem`` on ``Events`` with ``TransactionConflictException``.
+
+    What DynamoDB answers while a transaction (an attendance, a marking) holds
+    the event item; botocore does not retry it. The first ``times`` writes
+    get it, then moto answers; None: every write. No wait between attempts.
+    """
+    monkeypatch.setattr(event_repo.time, "sleep", lambda seconds: None)
+    remaining = [times]
+
+    def held(_params: dict[str, Any]) -> bool:
+        if remaining[0] is None:
+            return True
+        if remaining[0] <= 0:
+            return False
+        remaining[0] -= 1
+        return True
+
+    return throttle_dynamodb(
+        monkeypatch,
+        "UpdateItem",
+        EVENTS_TABLE_ENV,
+        code="TransactionConflictException",
+        matches=held,
+    )
+
+
+@pytest.mark.parametrize("closed_before", [False, True], ids=["encerrar", "renomear-encerrado"])
+def test_rn016_closed_event_write_retries_while_a_transaction_holds_it(
+    students: list[Student], monkeypatch: pytest.MonkeyPatch, closed_before: bool
+) -> None:
+    if closed_before:
+        _closed_before()
+    stub = _held_by_transactions(monkeypatch, times=event_repo._MAX_ATTEMPTS - 1)
+
+    response = _close("Exame março/2027 (fim)")
+
+    assert response["statusCode"] == 200, response["body"]
+    assert len(stub.calls) == event_repo._MAX_ATTEMPTS - 1
+    stored = _event_item()
+    assert (stored["status"], stored["name"]) == ("CLOSED", "Exame março/2027 (fim)")
+
+
+@pytest.mark.parametrize("closed_before", [False, True], ids=["encerrar", "renomear-encerrado"])
+def test_rn016_closed_event_write_held_on_every_attempt_is_try_again(
+    students: list[Student], monkeypatch: pytest.MonkeyPatch, closed_before: bool
+) -> None:
+    """No exam in progress: the recount finds none, and the request may be repeated."""
+    if closed_before:
+        _closed_before()
+    before = dynamodb_snapshot()
+    stub = _held_by_transactions(monkeypatch, times=None)
+
+    response = _close("Exame março/2027 (fim)")
+    stub.active = False
+
+    assert response["statusCode"] == 409, response["body"]
+    assert response_json(response) == {"message": MSG_EVENT_TRY_AGAIN}
+    assert len(stub.calls) == event_repo._MAX_ATTEMPTS
     assert dynamodb_snapshot() == before

@@ -17,7 +17,9 @@ Order of the refusals of ``PUT /events/{id}``: 401/403, invalid id or event
 not found (404), body or field invalid (400; the fields are checked against
 the stored event, e.g. the immutable date), new profile not found (404) or
 not ready (409), event with exams (409, change of profile), closing with
-exams in progress (409). Nothing is written in any of them.
+exams in progress (409), closed event reopened by someone else while it was
+being edited, or event held by a transaction (409 "try again"). Nothing is
+written in any of them.
 """
 
 import logging
@@ -110,9 +112,30 @@ def _close_event(updated: ExamEvent) -> None:
     if event_repo.close_event(updated, exam_count):
         return
     _ensure_no_exam_in_progress(updated.id)
-    # The counter moved, but nothing is in progress any more (e.g. the new exam
-    # was decided at once): the request may simply be repeated.
+    # The counter moved, or a transaction kept holding the event, but nothing
+    # is in progress any more (e.g. the new exam was decided at once): the
+    # request may simply be repeated.
     raise ConflictError(MSG_EVENT_TRY_AGAIN)
+
+
+def _keep_closed(updated: ExamEvent) -> None:
+    """Write an edit of a closed event that keeps it closed (renaming an old event; #198).
+
+    Accepted even with exams in progress from before #198, so they are not
+    counted. The write is conditioned on the event still being closed: if
+    another examiner reopened it meanwhile (and maybe confirmed an
+    attendance), writing ``CLOSED`` would close an open event without the
+    check of ``_close_event``. The edit is then refused with 409 "try again"
+    and nothing is written; repeated, it is the closing of an open event.
+
+    Raises:
+        ConflictError: If the event was reopened meanwhile, or a transaction
+            kept holding it (409 "try again").
+        NotFoundError: If the event was deleted meanwhile.
+        ServiceUnavailableError: If the write or the re-read kept throttling (503).
+    """
+    if not event_repo.save_closed_event(updated):
+        raise ConflictError(MSG_EVENT_TRY_AGAIN)
 
 
 @api_handler
@@ -168,6 +191,9 @@ def update_event(event: Event, context: Any) -> Response:
         event_repo.change_event_profile(updated)
     elif event_rules.is_closing(existing, updated):
         _close_event(updated)
+    elif not updated.is_open:
+        # Closed before and after: only if it is still closed when written.
+        _keep_closed(updated)
     else:
         event_repo.save_event(updated)
     logger.info(

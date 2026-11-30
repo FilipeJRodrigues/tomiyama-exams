@@ -153,8 +153,9 @@ def is_closing(existing: ExamEvent, updated: ExamEvent) -> bool:
     """Whether the edit takes the event from ``OPEN`` to ``CLOSED`` (RN016).
 
     Only that passage is checked for exams in progress: an event already
-    closed may be renamed, resending ``CLOSED``, and a closed event may be
-    reopened.
+    closed may be renamed, resending ``CLOSED`` (written only while it is
+    still closed: one reopened meanwhile is not closed again by that edit),
+    and a closed event may be reopened.
     """
     return existing.status == EventStatus.OPEN and updated.status == EventStatus.CLOSED
 

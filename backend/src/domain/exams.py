@@ -155,8 +155,10 @@ def in_progress_view(
     None without an exam in progress. Otherwise the exam and its event, in any
     event (open, closed or the one on the screen, which tells them apart by
     ``event_id``). When the event could not be found (a marker from before
-    #198 whose exam is missing, or an event that no longer exists), what is
-    unknown comes as None: the student is still held.
+    #198 whose exam is missing, or an event that no longer exists), only
+    ``exam_id`` is filled and the event's fields, ``event_id`` included, come
+    as None: the student is still held, and no id that leads to no event is
+    sent (the refused attendance also leaves the event out).
 
     Args:
         marker: The student's marker, with ``event_id`` already resolved for
@@ -167,7 +169,7 @@ def in_progress_view(
         return None
     return {
         "exam_id": marker.exam_id,
-        "event_id": marker.event_id,
+        "event_id": holding.id if holding else None,
         "event_name": holding.name if holding else None,
         "event_date": holding.exam_date.isoformat() if holding else None,
     }
