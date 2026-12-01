@@ -5,6 +5,7 @@
  * The effects written here (attendance and marking blocked; no closing with exams in progress,
  * RN008a, #198) are the API's rules; the screen only tells them, the API applies them.
  */
+import { ApiError } from '../../api/client';
 import type { EventStatus, ExamEvent } from '../../api/types';
 import { formatDate } from '../../lib/dates';
 
@@ -66,6 +67,9 @@ export function statusChangeQuestion(event: ExamEvent): string {
     : `Reabrir ${what}? A presença e a marcação dos itens voltam a ser permitidas.`;
 }
 
+/** How the API's 409 for closing with exams in progress starts (the count comes after it). */
+const CLOSING_REFUSAL_START = 'Não é possível encerrar o evento com exames em andamento.';
+
 /**
  * Why an open event with exams in progress cannot be closed (RN008a, RN016, #198), in the words
  * of the API's 409: `inProgress` students must have their exam decided or their attendance
@@ -73,5 +77,18 @@ export function statusChangeQuestion(event: ExamEvent): string {
  */
 export function closingRefusal(inProgress: number): string {
   const who = inProgress === 1 ? '1 aluno' : `${String(inProgress)} alunos`;
-  return `Não é possível encerrar o evento com exames em andamento. Decida ou remova a presença de ${who} primeiro.`;
+  return `${CLOSING_REFUSAL_START} Decida ou remova a presença de ${who} primeiro.`;
+}
+
+/**
+ * The API refused the closing because the event has exams in progress (the 409 of
+ * `PUT /events/{id}`, `closingRefusal`). Not its other 409 ("Outra alteração está em andamento.
+ * Tente de novo."), after which a new try may go.
+ */
+export function isClosingRefusal(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    error.message.startsWith(CLOSING_REFUSAL_START)
+  );
 }

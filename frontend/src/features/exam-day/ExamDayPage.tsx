@@ -218,7 +218,8 @@ interface ActionHandlers {
   /**
    * True once for the student whose attendance was just refused while the focus was on its
    * "Confirmar presença": the reloaded row brings "Abrir exame" of the exam that holds the
-   * student in another event (RN005), and that link takes the focus left on the page.
+   * student in another event (RN005), and that link takes the focus left on the page. Only
+   * until the reload of the refusal is over (see `EventRoster`).
    */
   takeRefusedFocus: (studentId: string) => boolean;
 }
@@ -434,6 +435,13 @@ interface Failure {
   message: string;
 }
 
+/** A refused "Confirmar presença" that had the focus (or lost it while loading). */
+interface RefusedFocus {
+  studentId: string;
+  /** The button, still mounted when the refusal arrived: whether the reload took it away. */
+  button: HTMLButtonElement | null;
+}
+
 /**
  * The list of one event (§ 6.3): active students with the eligibility on the event date
  * (RN015) and the exams already confirmed. Keyed by event, so search, filter and notices
@@ -446,9 +454,11 @@ interface EventRosterProps {
   onCreated: (exam: ExamView) => void;
   /** The title of the screen: the focus goes there when a notice closes or the list loads. */
   titleRef: RefObject<HTMLHeadingElement | null>;
+  /** The events list is being read (a refused confirmation reloads it too). */
+  eventsReloading: boolean;
 }
 
-function EventRoster({ event, created, onCreated, titleRef }: EventRosterProps) {
+function EventRoster({ event, created, onCreated, titleRef, eventsReloading }: EventRosterProps) {
   const students = useStudents({ active: true, reference_date: event.exam_date });
   const exams = useEventExams(event.id);
   const retryFocus = useRetryFocus([students, exams], titleRef);
@@ -464,14 +474,30 @@ function EventRoster({ event, created, onCreated, titleRef }: EventRosterProps) 
   // The last "Confirmar presença" clicked: with two confirmations in flight, only it may
   // take the focus when the focus has fallen to the page body.
   const lastStarted = useRef<string | null>(null);
-  // The student whose refused "Confirmar presença" had the focus (see `takeRefusedFocus`).
-  // Kept until the reloaded row brings the link or another confirmation starts.
-  const refusedFocus = useRef<string | null>(null);
+  // The refused "Confirmar presença" that had the focus (see `takeRefusedFocus`). Kept until
+  // the reload of the refusal is over, the reloaded row brings the link or another
+  // confirmation starts.
+  const refusedFocus = useRef<RefusedFocus | null>(null);
 
   // Runs after the children's effects: the link had its chance; it does not wait for a
   // row hidden by the search or the filter.
   useEffect(() => {
     pendingFocus.current = null;
+  });
+
+  // The reload of a refusal (`useConfirmAttendance`: students, exams and events) starts before
+  // `onFailed`, so the first commit after it with none of them being read is its end. Also
+  // after the children's effects: the link of the other event had its chance. If the button
+  // went away (the row left the filter or lost its action, RN005), a focus lost with it goes to
+  // the title (§ 6.7). A button still there keeps the focus it has; a focus lost otherwise
+  // (the notice closed meanwhile) is not this effect's. Either way the refusal is done with the
+  // focus: a later reload that brings the link does not pull it.
+  const reloading = students.isFetching || exams.isFetching || eventsReloading;
+  useEffect(() => {
+    const refused = refusedFocus.current;
+    if (refused === null || reloading) return;
+    refusedFocus.current = null;
+    if (refused.button?.isConnected !== true) focusIfLost(titleRef.current);
   });
 
   const closed = event.status !== 'OPEN';
@@ -562,15 +588,19 @@ function EventRoster({ event, created, onCreated, titleRef }: EventRosterProps) 
       if (isAlreadyConfirmed(error)) return;
       // The refusal reloads the students (`useConfirmAttendance`). If the student is held by an
       // exam in progress in another event (RN005, a list read before it), the row turns into
-      // "Abrir exame" of that exam, and the focus left on the button follows to it.
+      // "Abrir exame" of that exam, and the focus left on the button follows to it. If the row
+      // leaves the filter instead ("Elegíveis"), the focus goes to the title once the reload is
+      // over (see the effect above).
       const active = document.activeElement;
       const lost =
         (active === null || active === document.body) && lastStarted.current === student.id;
-      if ((button !== null && active === button) || lost) refusedFocus.current = student.id;
+      if ((button !== null && active === button) || lost) {
+        refusedFocus.current = { studentId: student.id, button };
+      }
       setFailure({ studentName: student.full_name, message: errorMessage(error) });
     },
     takeRefusedFocus: (studentId) => {
-      if (refusedFocus.current !== studentId) return false;
+      if (refusedFocus.current?.studentId !== studentId) return false;
       refusedFocus.current = null;
       return focusIsLost();
     },
@@ -829,6 +859,7 @@ export function ExamDayPage() {
             event={selected}
             created={createdByEvent[selected.id] ?? NO_EXAMS}
             titleRef={titleRef}
+            eventsReloading={events.isFetching}
             onCreated={(exam) => {
               setCreatedByEvent((current) => ({
                 ...current,

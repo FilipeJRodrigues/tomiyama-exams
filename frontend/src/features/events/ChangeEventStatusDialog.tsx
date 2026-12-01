@@ -1,6 +1,6 @@
 import { Alert, Button, Group, Modal, Stack, Text } from '@mantine/core';
 import { IconAlertCircle, IconAlertTriangle } from '@tabler/icons-react';
-import { useEffect, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 
 import { ApiError, errorMessage } from '../../api/client';
 import { useEventInProgressCount, useUpdateEvent, type InProgressCount } from '../../api/queries';
@@ -9,6 +9,7 @@ import { useSendLock } from '../../lib/sendLock';
 import { LoadingState } from '../students/screenStates';
 import {
   closingRefusal,
+  isClosingRefusal,
   nextStatus,
   statusChangeQuestion,
   statusChangeTexts,
@@ -46,9 +47,11 @@ interface ContentProps {
 
 /**
  * The question and the buttons. Closing waits for the count of exams in progress, with no way
- * to confirm meanwhile; with any, only the API's refusal and "Fechar" (#198). The first button
- * is the same element in every state ("Cancelar", then "Fechar"): the focus the dialog gives
- * it at the opening stays on it when the count arrives.
+ * to confirm meanwhile; with any, only the API's refusal and "Fechar" (#198). The count is that
+ * of the opening; if exams went into progress after it, the `PUT` gets the API's 409, which
+ * shows its message and leaves only "Fechar" as well. The first button is the same element in
+ * every state ("Cancelar", then "Fechar"): the focus the dialog gives it at the opening stays
+ * on it when the count arrives, and it takes the focus of "Encerrar" when the 409 removes it.
  */
 function StatusChangeContent({
   event,
@@ -62,11 +65,26 @@ function StatusChangeContent({
   const loading = check?.state === 'loading';
   const inProgress = check?.state === 'ready' ? check.count : 0;
   const refused = inProgress > 0;
+  const refusedByApi = isClosingRefusal(error);
+  const closeOnly = refused || refusedByApi;
   const hasError = error !== null && error !== undefined;
+  const firstButton = useRef<HTMLButtonElement>(null);
+
+  // "Encerrar" had the focus and the 409 took it away: the focus goes to "Fechar" (§ 6.7).
+  useEffect(() => {
+    if (!closeOnly || sending) return;
+    const active = document.activeElement;
+    if (active === null || active === document.body || !active.isConnected) {
+      firstButton.current?.focus();
+    }
+  }, [closeOnly, sending]);
 
   let body: ReactNode;
   if (loading) {
     body = <LoadingState label="Carregando exames do evento…" />;
+  } else if (refusedByApi) {
+    // The error below says it, with the API's message; there is no question to answer.
+    body = null;
   } else if (refused) {
     body = (
       <Alert
@@ -100,10 +118,16 @@ function StatusChangeContent({
         </Alert>
       )}
       <Group justify="flex-end" gap="sm">
-        <Button variant="default" onClick={onCancel} disabled={sending} data-autofocus>
-          {refused ? 'Fechar' : 'Cancelar'}
+        <Button
+          ref={firstButton}
+          variant="default"
+          onClick={onCancel}
+          disabled={sending}
+          data-autofocus
+        >
+          {closeOnly ? 'Fechar' : 'Cancelar'}
         </Button>
-        {!loading && !refused && (
+        {!loading && !closeOnly && (
           <Button loading={sending} onClick={onConfirm}>
             {texts.action}
           </Button>
@@ -113,7 +137,10 @@ function StatusChangeContent({
   );
 }
 
-/** Closing: counts the exams in progress, once per opening (mounted with it). */
+/**
+ * Closing: counts the exams in progress once per opening (mounted with it). The count stays
+ * that of the opening while the dialog is open (see `useEventInProgressCount`).
+ */
 function ClosingContent(props: Omit<ContentProps, 'check'>) {
   const check = useEventInProgressCount(props.event.id);
   return <StatusChangeContent {...props} check={check} />;
@@ -124,9 +151,10 @@ function ClosingContent(props: Omit<ContentProps, 'check'>) {
  * the event and the other status, the same body as the edit form (the date never changes and
  * is not sent). Closing blocks attendance and marking. An open event with exams in progress is
  * not closed (RN008a, #198): before offering "Encerrar", the dialog counts them
- * (`GET /events/{id}/exams`) and, with any, says so and offers only "Fechar". A failed read
- * leaves the confirmation as before. The API decides; its message stays in the dialog (403,
- * 404 of an event deleted meanwhile, 409 of exams in progress, 503) and a new try may go.
+ * (`GET /events/{id}/exams`, once per opening) and, with any, says so and offers only "Fechar".
+ * A failed read leaves the confirmation as before. The API decides; its message stays in the
+ * dialog (403, 404 of an event deleted meanwhile, 409, 503) and a new try may go, except after
+ * the 409 of exams in progress, which leaves only "Fechar".
  *
  * Self-contained, for any screen with an event (events list, exam day): it sends the request
  * itself, with one request at a time (`useSendLock`, also while it fades out after a change

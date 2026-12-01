@@ -416,7 +416,8 @@ Login por e-mail/senha; "Cadastre-se" aberto (cria responsável).
   evento (sem link quando o evento não é achado), com o evento da tela aberto ou encerrado
   *(decisão do responsável, 2026-11-30)*.
 - Estados: sem evento aberto ("Criar evento"), sem alunos, carregando, erro com "Tentar de
-  novo", evento encerrado (sem ações).
+  novo", evento encerrado (aviso e nenhum "Confirmar presença"; ficam só o "Abrir exame" dos
+  presentes, RN008a, e o do exame em andamento em outro evento).
 
 ### 6.4 Exame do aluno (examinadores) — inspeção → decisão
 - Cabeçalho: navegação "Dia do exame / {aluno}", idade, "Faixa X" ou "Grau na faixa X
@@ -468,7 +469,10 @@ evento com exames em andamento. Decida ou remova a presença de 1 aluno primeiro
 N alunos primeiro."*) e só "Fechar"; sem nenhum, pergunta *"Encerrar o evento “{nome}”
 ({dd/mm/aaaa})? A presença e a marcação dos itens ficam bloqueadas. O evento pode ser reaberto
 depois."*. Se a contagem falhar, vale a confirmação, e a recusa da API (RN016) aparece na
-janela. Reabrir não conta nada *(decisão do responsável, 2026-11-30)*.
+janela. Reabrir não conta nada *(decisão do responsável, 2026-11-30)*. A contagem é feita uma
+vez, ao abrir, e não muda com a janela aberta; se exames entrarem em andamento depois dela, a
+API recusa o encerramento, e a janela mostra a mensagem dela e só "Fechar" (as outras recusas
+deixam tentar de novo).
 Requisitos com seletor de perfil (padrão: o **principal**, com selo "Principal"; para quem
 não é master, o principal aparece com cadeado e só para leitura), botão "Novo perfil" (nome e
 perfil de origem, padrão: principal) e "Renomear" nos perfis que não são o principal. Um
