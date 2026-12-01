@@ -65,14 +65,21 @@ Mappings:
     # DeleteItemsPerSecond: pace of the background deletion of a requirement
     # profile's items (#144). A deleted item costs the same as a copied one
     # (1 WCU in Requirements and 1 in by_profile_belt), so the same pace.
+    # RemovedAnswersPerSecond: pace of the background deletion of the answers
+    # of a removed exam (RN020, #199). Each answer is a transaction: 2 WCU in
+    # Answers and 2 in Requirements (answer_count is not projected in
+    # by_profile_belt, so no GSI write). 0.5/s takes 1 of the 3 WCU of
+    # Answers, leaving 2 to the marking (1 mark/s).
     dev:
       LogRetentionDays: 7
       CopyItemsPerSecond: "2"
       DeleteItemsPerSecond: "2"
+      RemovedAnswersPerSecond: "0.5"
     prod:
       LogRetentionDays: 30
       CopyItemsPerSecond: "10"
       DeleteItemsPerSecond: "10"
+      RemovedAnswersPerSecond: "10"
   # Provisioned capacity used only in dev (prod is PAY_PER_REQUEST). The free
   # tier covers 25 RCU and 25 WCU summed over every table and GSI of the
   # account in the Region; these add up to 24 RCU and 24 WCU (one spare unit
@@ -1479,6 +1486,86 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /events/{id}/exams/{student_id}/decision
             Method: POST
+
+  # Removal of an attendance confirmed by mistake (examiners only, RN020,
+  # #199). GetItem: event, exam and student before the write (and again to
+  # translate a failed condition). TransactWriteItems: conditional Delete of
+  # the exam (same id, IN_PROGRESS) + conditional Update of the event
+  # (exam_count - 1, exam_removals + 1, open) + Put of the exam's pending
+  # removal in Answers (only the reserved partition: dynamodb:LeadingKeys) +
+  # conditional Update of the student (marker and its event removed,
+  # exam_count - 1). The marks are deleted afterwards by the function below,
+  # started with an asynchronous Invoke: this one never deletes an answer
+  # nor touches Requirements.
+  RemoveAttendanceFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.exams.remove_attendance
+      Environment:
+        Variables:
+          EXAM_REMOVAL_CLEANUP_FUNCTION: !Ref RemovedExamCleanupFunction
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource:
+                - !GetAtt EventsTable.Arn
+                - !GetAtt StudentsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:DeleteItem
+              Resource: !GetAtt ExamsTable.Arn
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt AnswersTable.Arn
+              Condition:
+                ForAllValues:StringEquals:
+                  dynamodb:LeadingKeys: ["#exam-removals"]
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !GetAtt RemovedExamCleanupFunction.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /events/{id}/exams/{student_id}
+            Method: DELETE
+
+  # Background deletion of the answers of removed exams (no route; invoked
+  # only by the function above, InvocationType=Event). Reads the pending
+  # removals and each exam's answers (strongly consistent Query on Answers)
+  # and deletes every answer with its -1 on the item's answer_count (a
+  # TransactWriteItems of a Delete in Answers and an Update in Requirements),
+  # then the pending removal (DeleteItem). Never reads nor writes Exams,
+  # Events or Students. 139 answers at RemovedAnswersPerSecond take under
+  # 5 min in dev; a run stops 60 s before the timeout and fails, and Lambda
+  # retries it (2 retries), going on from what is left. The run of the next
+  # removal also takes the pending removals left for 15 min.
+  RemovedExamCleanupFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.exam_removal_cleanup.handler
+      Timeout: 900
+      Environment:
+        Variables:
+          REMOVED_ANSWERS_PER_SECOND: !FindInMap [EnvConfig, !Ref Environment, RemovedAnswersPerSecond]
+      EventInvokeConfig:
+        MaximumRetryAttempts: 2
+        MaximumEventAgeInSeconds: 3600
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:DeleteItem
+              Resource: !GetAtt AnswersTable.Arn
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt RequirementsTable.Arn
 
   # Academy settings and the sensei selector (examiners only, § 3.7/§ 6.6).
   # USER_POOL_ID and the pool ARN are set per function, never in Globals: the

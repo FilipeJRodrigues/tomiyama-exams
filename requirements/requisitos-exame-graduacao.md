@@ -275,6 +275,19 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
   editáveis e reenviar a mesma graduação é aceito. Para o responsável a trava do RN013
   (403) tem precedência, porque vale também depois da decisão *(decisão do responsável,
   2026-11-02)*.
+- **RN020 — Remoção de presença.** Qualquer examinador desfaz uma presença confirmada por
+  engano, como quem a confirma (o responsável recebe 403), sem aprovar nem reprovar o aluno.
+  Só em evento **aberto** (encerrado → *"Evento encerrado"*, 400, a mensagem da presença) e
+  só com o exame **em andamento** (decidido → *"Exame já decidido"*, 409, RN010); itens já
+  marcados não impedem a remoção. O exame e **todas as suas marcações** são apagados por
+  completo, sem histórico, e o aluno volta a ficar como antes da presença: sai o marcador do
+  exame em andamento (RN005), a graduação volta a ser editável, ele pode ter presença em outro
+  evento e os avisos do RN019 voltam a valer. Os contadores são acertados: um exame a menos no
+  evento e no aluno (se era o único, a exclusão do evento e do aluno, RN016/RN018, a troca do
+  perfil do evento e a trava de graduação do responsável, RN013, voltam a ser permitidas) e uma
+  resposta a menos em cada item que tinha marcação desse exame. Exame inexistente → *"Exame não
+  encontrado"* (404). Para limpar um exame preso num evento já encerrado: reabrir, remover (ou
+  decidir) e encerrar de novo *(decisão do responsável, 2026-11-30)*.
 - **RN006 — Marcação.** Examinador marca cada item como certo/errado; marcar de novo
   **substitui** (correção antes da decisão); registra quem marcou. O item precisa ser da
   faixa-alvo (*"Item não pertence à faixa do exame"*) e do perfil de requisitos do exame

@@ -14,6 +14,9 @@
 - ``POST /events/{id}/exams/{student_id}/decision``: the sensei approves or
   fails the exam (body ``{"result": "APPROVED"|"FAILED", "notes": ...}``),
   updating the student's graduation on approval (RN008–RN010).
+- ``DELETE /events/{id}/exams/{student_id}``: remove an attendance confirmed
+  by mistake (RN020): the exam in progress and its marks are deleted and the
+  student is free again, as before the attendance; 204.
 
 The sheet's items are the target belt's items of one requirement profile
 (``domain.exams.sheet_profile_id``: the profile of the event), read only by
@@ -49,6 +52,7 @@ from handlers.http import (
     current_user,
     json_body,
     json_response,
+    no_content,
     path_param,
     require_examiner,
 )
@@ -306,3 +310,37 @@ def decide_exam(event: Event, context: Any) -> Response:
         "student": approved.to_dict() if approved else None,
     }
     return json_response(200, body)
+
+
+@api_handler
+def remove_attendance(event: Event, context: Any) -> Response:
+    """Remove an attendance confirmed by mistake (RN020, decision of 2026-11-30, #199).
+
+    Any examiner; only an exam in progress (409 "Exame já decidido") of an
+    open event (400 "Evento encerrado"), with or without marks. One
+    transaction deletes the exam, frees the student (the marker and its
+    event, ``exam_count`` - 1) and adjusts the event (``exam_count`` - 1,
+    ``exam_removals`` + 1), and records that the exam's marks are to be
+    deleted (``repository.exams.remove_exam``). The marks and their
+    ``answer_count`` are then deleted in the background
+    (``handlers.exam_removal_cleanup``), started here: if it cannot be
+    started, the answer is still 204 (the removal is done) and the next
+    cleanup run finishes it.
+    """
+    user = current_user(event)
+    require_examiner(user)
+    exam_event = _event_or_404(path_param(event, "id", not_found=MSG_EVENT_NOT_FOUND))
+    exam = _exam_or_404(
+        exam_event.id, path_param(event, "student_id", not_found=MSG_EXAM_NOT_FOUND)
+    )
+    exam_rules.ensure_can_remove(exam, exam_event)
+    exam_repo.remove_exam(exam, removed_by=user.sub, removed_at=dates.utc_now_iso())
+    logger.info(
+        "Attendance of student %s at event %s removed by %s (exam %s deleted)",
+        exam.student_id,
+        exam_event.id,
+        user.sub,
+        exam.id,
+    )
+    answer_repo.start_cleanup(exam.id)
+    return no_content()

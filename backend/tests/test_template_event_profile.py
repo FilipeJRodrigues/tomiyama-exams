@@ -148,6 +148,8 @@ def test_rn016_no_new_event_route(template: dict[str, Any]) -> None:
         ("GET", "/events/{id}/exams"),
         ("POST", "/events/{id}/exams"),
         ("GET", "/events/{id}/exams/{student_id}"),
+        # The removal of an attendance (RN020, #199), not a route of the events' profile.
+        ("DELETE", "/events/{id}/exams/{student_id}"),
         ("PUT", "/events/{id}/exams/{student_id}/answers/{requirement_id}"),
         ("DELETE", "/events/{id}/exams/{student_id}/answers/{requirement_id}"),
         ("POST", "/events/{id}/exams/{student_id}/decision"),

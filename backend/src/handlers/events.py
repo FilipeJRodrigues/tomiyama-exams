@@ -95,9 +95,11 @@ def _ensure_no_exam_in_progress(event_id: str) -> None:
 def _close_event(updated: ExamEvent) -> None:
     """Write the edit that takes the event from open to closed, without exams in progress.
 
-    ``exam_count`` is read before the exams are counted, and the write is
-    conditioned on it: an attendance confirmed between the count and the
-    write adds 1 to it in the same transaction as its exam, so the write is
+    ``exam_count`` and ``exam_removals`` are read before the exams are
+    counted, and the write is conditioned on both: an attendance confirmed
+    after the read adds 1 to ``exam_count`` in the same transaction as its
+    exam, and a removal of an attendance (RN020) adds 1 to
+    ``exam_removals`` in the transaction that deletes it, so the write is
     refused, the exams are counted again and the answer is the 409 with the
     new count. Nothing of the edit is written in a refusal.
 
@@ -107,14 +109,14 @@ def _close_event(updated: ExamEvent) -> None:
         NotFoundError: If the event was deleted meanwhile.
         ServiceUnavailableError: If a read or the write kept throttling (503).
     """
-    exam_count = event_repo.get_exam_count(updated.id)
+    counters = event_repo.get_exam_counters(updated.id)
     _ensure_no_exam_in_progress(updated.id)
-    if event_repo.close_event(updated, exam_count):
+    if event_repo.close_event(updated, counters):
         return
     _ensure_no_exam_in_progress(updated.id)
-    # The counter moved, or a transaction kept holding the event, but nothing
-    # is in progress any more (e.g. the new exam was decided at once): the
-    # request may simply be repeated.
+    # A counter moved, or a transaction kept holding the event, but nothing
+    # is in progress any more (e.g. the new exam was decided or removed at
+    # once): the request may simply be repeated.
     raise ConflictError(MSG_EVENT_TRY_AGAIN)
 
 

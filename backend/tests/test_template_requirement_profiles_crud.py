@@ -219,6 +219,9 @@ def test_rn017_no_other_function_invokes_lambda(template: dict[str, Any]) -> Non
         "DeleteRequirementProfileFunction": {
             "Fn::GetAtt": ["DeleteRequirementProfileItemsFunction", "Arn"]
         },
+        # RN020 (#199): the removal of an attendance starts the cleanup of its
+        # marks, and only that function (test_template_attendance_removal.py).
+        "RemoveAttendanceFunction": {"Fn::GetAtt": ["RemovedExamCleanupFunction", "Arn"]},
     }
     assert COPY_FUNCTION_ENV not in template["Globals"]["Function"]["Environment"]["Variables"]
 

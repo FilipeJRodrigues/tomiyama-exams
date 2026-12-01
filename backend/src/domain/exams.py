@@ -14,6 +14,12 @@ the id of that exam and, since #198, the id of its event
 (``InProgressMarker``). The attendance refused because of it names that event
 (``in_progress_elsewhere_message``), and the student list shows it
 (``in_progress_view``), so the exam-day screen knows the student is held.
+
+An attendance confirmed by mistake is removed (RN020, decision of
+2026-11-30, #199): any examiner, only while the exam is in progress and the
+event is open (``ensure_can_remove``). The exam and every mark of it are
+deleted, with no history, and the student is free again, as before the
+attendance (``repository.exams.remove_exam``).
 """
 
 import uuid
@@ -26,7 +32,7 @@ from typing import Any
 from domain import dates
 from domain.belts import Belt
 from domain.eligibility import ExamKind, evaluate
-from domain.errors import ValidationError
+from domain.errors import ConflictError, ValidationError
 from domain.events import MSG_EVENT_NOT_FOUND as MSG_EVENT_NOT_FOUND
 from domain.events import ExamEvent
 from domain.students import MSG_STUDENT_CHANGED as MSG_STUDENT_CHANGED
@@ -49,6 +55,9 @@ MSG_EVENT_CLOSED = "Evento encerrado"
 MSG_STUDENT_INACTIVE = "Aluno inativo não pode fazer exame"
 MSG_TRY_AGAIN = "Outra confirmação está em andamento. Tente de novo."
 MSG_EXAM_DECIDED = "Exame já decidido"
+# The removal of an attendance kept conflicting with other writes on the exam,
+# the event or the student (RN020); the same text as the decision's.
+MSG_REMOVAL_TRY_AGAIN = "Outra alteração deste exame está em andamento. Tente de novo."
 
 
 class ExamStatus(StrEnum):
@@ -173,6 +182,28 @@ def in_progress_view(
         "event_name": holding.name if holding else None,
         "event_date": holding.exam_date.isoformat() if holding else None,
     }
+
+
+def ensure_can_remove(exam: Exam, event: ExamEvent) -> None:
+    """Allow removing the attendance (RN020): only an exam in progress of an open event.
+
+    Any examiner may remove it, as any examiner confirms it (RN005); the
+    route checks the group. Marks already made do not block the removal:
+    they are deleted with the exam. The order is that of the marking
+    (``domain.answers.ensure_can_mark``): a decided exam answers 409 even
+    in a closed event.
+
+    Raises:
+        ConflictError: If the exam is decided (RN010): "Exame já decidido".
+        ValidationError: If the event is closed (RN016): "Evento encerrado",
+            the message of the attendance. To clear an exam left in progress
+            in an event closed before #198, reopen the event, remove (or
+            decide) and close it again.
+    """
+    if exam.status != ExamStatus.IN_PROGRESS:
+        raise ConflictError(MSG_EXAM_DECIDED)
+    if not event.is_open:
+        raise ValidationError(MSG_EVENT_CLOSED)
 
 
 def sheet_profile_id(event: ExamEvent) -> str:
