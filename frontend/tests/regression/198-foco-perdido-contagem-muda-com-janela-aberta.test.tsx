@@ -9,7 +9,10 @@
  * acontece com o `PUT` a caminho (o "Encerrar" ocupado some).
  * Esperado: o foco não se perde. Se a janela passar a mostrar a recusa, o foco vai ao "Fechar"
  * (o mesmo botão que era "Cancelar", como na abertura com N > 0). Se a contagem ficar a da
- * abertura, o foco fica no "Encerrar". Os dois desenhos passam neste teste.
+ * abertura, o foco fica no "Encerrar". Os dois desenhos passam nos dois primeiros casos. No
+ * terceiro, com o `PUT` a caminho, a API recusa o encerramento (409 de exames em andamento) em
+ * qualquer desenho: a janela mostra a mensagem dela e só "Fechar", que recebe o foco (decisão
+ * do master no reteste, § 6.5).
  * Issue: #198
  */
 import { focusManager, type QueryClient } from '@tanstack/react-query';
