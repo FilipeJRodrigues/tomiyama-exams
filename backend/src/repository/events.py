@@ -19,11 +19,16 @@ rules are kept by the writes themselves, not by an earlier read (#144):
   that profile after the status changed. The main profile is not stored and
   is never deleted, so an event of the main profile needs no transaction.
 - **An open event is closed only without exams in progress** (RN016, #198).
-  The handler reads ``exam_count`` (``get_exam_count``) before counting the
-  exams in progress, and the closing write (``close_event``) is conditioned
-  on ``exam_count`` still being that value: an attendance confirmed after
-  the count adds 1 to it in its own transaction, so the closing is refused
-  and nothing is written. An edit that keeps a closed event closed
+  The handler reads ``exam_count`` and ``exam_removals``
+  (``get_exam_counters``) before counting the exams in progress, and the
+  closing write (``close_event``) is conditioned on both still being those
+  values: an attendance confirmed after the read adds 1 to ``exam_count``
+  and a removal of an attendance (RN020, #199) adds 1 to ``exam_removals``,
+  each in its own transaction, so the closing is refused and nothing is
+  written. ``exam_count`` alone is not enough since removals subtract from
+  it: a removal between the read and the count, then an attendance between
+  the count and the write, would bring it back to the value read with an
+  exam in progress the count never saw (ABA). An edit that keeps a closed event closed
   (``save_closed_event``, renaming an old event) is conditioned on the event
   still being closed: one reopened meanwhile is not closed again by it.
   Both writes retry a few times when a transaction holds the event item
@@ -36,6 +41,7 @@ import logging
 import random
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -62,6 +68,7 @@ from repository import requirement_profiles as profile_repo
 from repository.tables import (
     EVENTS_TABLE_ENV,
     EXAM_COUNT,
+    EXAM_REMOVALS,
     NO_EXAMS_CONDITION,
     THROTTLING_ERRORS,
     batch_get,
@@ -215,59 +222,91 @@ def save_event(event: ExamEvent) -> None:
         raise NotFoundError(MSG_EVENT_NOT_FOUND) from exc
 
 
-def get_exam_count(event_id: str) -> int | None:
-    """Return the event's ``exam_count`` (None when absent or the event is missing).
+@dataclass(frozen=True)
+class ExamCounters:
+    """The event's exam counters, as read before the exams in progress are counted.
 
-    Strongly consistent, only that attribute: the value the closing write
-    is conditioned on (``close_event``), read **before** the exams in
-    progress are counted.
+    Attributes:
+        exam_count: ``exam_count`` (None when absent): +1 per attendance, -1
+            per removal of an attendance (RN005, RN020).
+        exam_removals: ``exam_removals`` (None when absent): +1 per removal
+            of an attendance, never decreases (RN020, #199).
+    """
+
+    exam_count: int | None
+    exam_removals: int | None
+
+
+def get_exam_counters(event_id: str) -> ExamCounters:
+    """Return the event's ``exam_count`` and ``exam_removals`` (None when absent).
+
+    One strongly consistent ``GetItem`` of only those two attributes, so
+    both come from the same instant: the values the closing write is
+    conditioned on (``close_event``), read **before** the exams in progress
+    are counted. A missing event reads as both None; the closing write then
+    answers its 404.
 
     Raises:
         ServiceUnavailableError: If the table kept throttling (503).
     """
-    item = get_item_or_busy(
-        table(EVENTS_TABLE_ENV),
-        {"id": event_id},
-        ProjectionExpression="#count",
-        ExpressionAttributeNames={"#count": EXAM_COUNT},
-        ConsistentRead=True,
+    item = (
+        get_item_or_busy(
+            table(EVENTS_TABLE_ENV),
+            {"id": event_id},
+            ProjectionExpression="#count, #removals",
+            ExpressionAttributeNames={"#count": EXAM_COUNT, "#removals": EXAM_REMOVALS},
+            ConsistentRead=True,
+        )
+        or {}
     )
-    if not item or EXAM_COUNT not in item:
-        return None
-    return int(item[EXAM_COUNT])
+
+    def counter(name: str) -> int | None:
+        return int(item[name]) if name in item else None
+
+    return ExamCounters(exam_count=counter(EXAM_COUNT), exam_removals=counter(EXAM_REMOVALS))
 
 
-def close_event(event: ExamEvent, exam_count: int | None) -> bool:
-    """Write the edit that closes the event, only while ``exam_count`` is still the one read.
+def close_event(event: ExamEvent, counters: ExamCounters) -> bool:
+    """Write the edit that closes the event, only while its exam counters are still the ones read.
 
     The same rewrite as ``save_event`` (``profile_id`` left out), conditioned
-    on ``exam_count`` being ``exam_count`` (absent when None). The attendance
-    adds 1 to it in the same transaction that writes the exam (RN005), so an
-    exam confirmed after the caller counted the exams in progress makes the
-    write fail, and nothing of the edit is written (RN016, #198). A
-    transaction holding the event item is handled by ``_guarded_rewrite``.
+    on ``exam_count`` and ``exam_removals`` being those of ``counters`` (each
+    absent when None). The attendance adds 1 to ``exam_count`` in the same
+    transaction that writes the exam (RN005), and the removal of an
+    attendance subtracts 1 from it and adds 1 to ``exam_removals`` in the
+    transaction that deletes the exam (RN020): any attendance or removal
+    after the caller read the counters makes the write fail, and nothing of
+    the edit is written (RN016, #198, #199). Both are needed: with
+    ``exam_count`` alone, a removal and an attendance would bring it back
+    to the value read (see the module docstring). A transaction holding the
+    event item is handled by ``_guarded_rewrite``.
 
     Args:
         event: The event with the edit applied (status ``CLOSED``).
-        exam_count: ``get_exam_count`` read before the exams were counted.
+        counters: ``get_exam_counters`` read before the exams were counted.
 
     Returns:
-        True if written; False if ``exam_count`` changed meanwhile, or the
-        item stayed held by transactions (the caller counts the exams in
-        progress again).
+        True if written; False if a counter changed meanwhile, or the item
+        stayed held by transactions (the caller counts the exams in progress
+        again).
 
     Raises:
         NotFoundError: If the event was deleted meanwhile.
         ServiceUnavailableError: If the write or the re-read kept throttling (503).
     """
     arguments = _rewrite_arguments(event)
-    arguments["ExpressionAttributeNames"]["#count"] = EXAM_COUNT
-    if exam_count is None:
-        condition = "attribute_not_exists(#count)"
-    else:
-        condition = "#count = :count"
-        arguments["ExpressionAttributeValues"][":count"] = exam_count
-    return _guarded_rewrite(event.id, arguments, condition, "Event closing")
+    conditions = []
+    for placeholder, attribute, value in (
+        ("count", EXAM_COUNT, counters.exam_count),
+        ("removals", EXAM_REMOVALS, counters.exam_removals),
+    ):
+        arguments["ExpressionAttributeNames"][f"#{placeholder}"] = attribute
+        if value is None:
+            conditions.append(f"attribute_not_exists(#{placeholder})")
+        else:
+            conditions.append(f"#{placeholder} = :{placeholder}")
+            arguments["ExpressionAttributeValues"][f":{placeholder}"] = value
+    return _guarded_rewrite(event.id, arguments, " AND ".join(conditions), "Event closing")
 
 
 def save_closed_event(event: ExamEvent) -> bool:
@@ -309,8 +348,9 @@ def _guarded_rewrite(event_id: str, arguments: dict[str, Any], condition: str, l
     """Run the conditional ``UpdateItem`` of an edit on an existing event.
 
     ``TransactionConflictException`` means a transaction holds the event item
-    at this instant: an attendance (``exam_count``, RN005) or a marking (the
-    open-event check, RN006). Botocore does not retry it, and it lasts as
+    at this instant: an attendance (``exam_count``, RN005), a removal of an
+    attendance (``exam_count`` and ``exam_removals``, RN020) or a marking
+    (the open-event check, RN006). Botocore does not retry it, and it lasts as
     long as that transaction, so the write is tried again, with the same
     condition, up to ``_MAX_ATTEMPTS`` times in all, after short waits with
     jitter (about 0.7 s at most, summed). If the item is still

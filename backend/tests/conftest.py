@@ -26,6 +26,7 @@ os.environ["ANSWERS_TABLE"] = "test-answers"
 os.environ["IMAGES_BUCKET"] = "test-academy-images"
 os.environ["REQUIREMENT_PROFILE_COPY_FUNCTION"] = "test-copy-requirement-profile"
 os.environ["REQUIREMENT_PROFILE_DELETE_FUNCTION"] = "test-delete-requirement-profile"
+os.environ["EXAM_REMOVAL_CLEANUP_FUNCTION"] = "test-exam-removal-cleanup"
 
 from domain import dates  # noqa: E402
 from domain.belts import SEED_BELTS, Belt, seed_belt_id  # noqa: E402

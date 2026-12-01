@@ -110,14 +110,23 @@ def replace_fields(item: dict[str, Any], key_names: tuple[str, ...] = ("id",)) -
     }
 
 
-# Exams counter kept on events and students by the attendance transaction.
-# Items without the attribute count as zero.
+# Exams counter kept on events and students: +1 by the attendance transaction,
+# -1 by the removal of the attendance (RN020, #199), never below zero. Items
+# without the attribute count as zero.
 EXAM_COUNT = "exam_count"
 NO_EXAMS_CONDITION = f"attribute_not_exists({EXAM_COUNT}) OR {EXAM_COUNT} = :zero"
 
+# How many attendances were removed from the event (RN020, #199): +1 by every
+# removal, never decreases. ``exam_count`` alone can come back to a value
+# already read (a removal and an attendance between the read and the write,
+# ABA), so the closing of an event is conditioned on both (RN016,
+# ``repository.events.close_event``). Events without it had no removal.
+EXAM_REMOVALS = "exam_removals"
+
 # Id of the student's exam in progress, set by the attendance transaction only
 # while absent (one exam in progress per student, RN005) and removed by the
-# decision transaction (RN008). Not a model field: ``replace_fields`` keeps it.
+# decision transaction (RN008) or by the removal of the attendance (RN020).
+# Not a model field: ``replace_fields`` keeps it.
 # Exams confirmed before it existed (dev only) have no marker.
 EXAM_IN_PROGRESS = "exam_in_progress_id"
 # Id of the event of that exam, written and removed with the marker since #198,
@@ -126,7 +135,8 @@ EXAM_IN_PROGRESS = "exam_in_progress_id"
 EXAM_IN_PROGRESS_EVENT = "exam_in_progress_event_id"
 
 # Answers counter kept on requirements by the marking transactions (RN006):
-# +1 with the first answer of an (exam, item), -1 when it is unmarked.
+# +1 with the first answer of an (exam, item), -1 when it is unmarked or
+# deleted with its removed exam (RN020, never below zero).
 ANSWER_COUNT = "answer_count"
 NO_ANSWERS_CONDITION = f"attribute_not_exists({ANSWER_COUNT}) OR {ANSWER_COUNT} = :zero"
 

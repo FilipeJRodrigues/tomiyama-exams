@@ -3,9 +3,10 @@
 Keys: PK ``event_id``, SK ``student_id`` (one exam per event and student);
 GSI ``by_student`` (PK ``student_id``, SK ``event_id``) for a student's history.
 
-Two transactions write here: the attendance (``create_exam``, RN005) and the
-sensei's decision (``decide_exam``, RN008–RN010). Together they keep at most
-one exam in progress per student through the ``exam_in_progress_id`` marker on
+Three transactions write here: the attendance (``create_exam``, RN005), the
+sensei's decision (``decide_exam``, RN008–RN010) and the removal of the
+attendance (``remove_exam``, RN020, #199). Together they keep at most one
+exam in progress per student through the ``exam_in_progress_id`` marker on
 the student (RN005), written and removed with ``exam_in_progress_event_id``
 (the exam's event, since #198).
 
@@ -51,6 +52,7 @@ from domain.exams import (
     MSG_EXAM_DECIDED,
     MSG_EXAM_NOT_FOUND,
     MSG_IN_PROGRESS_ELSEWHERE,
+    MSG_REMOVAL_TRY_AGAIN,
     MSG_STUDENT_CHANGED,
     MSG_STUDENT_INACTIVE,
     MSG_STUDENT_NOT_FOUND,
@@ -63,6 +65,7 @@ from domain.exams import (
 )
 from domain.settings import SETTINGS_ID
 from domain.students import Student
+from repository import answers as answer_repo
 from repository import events as event_repo
 from repository.students import in_progress_marker
 from repository.tables import (
@@ -70,6 +73,7 @@ from repository.tables import (
     EXAM_COUNT,
     EXAM_IN_PROGRESS,
     EXAM_IN_PROGRESS_EVENT,
+    EXAM_REMOVALS,
     EXAMS_TABLE_ENV,
     SETTINGS_TABLE_ENV,
     STUDENTS_TABLE_ENV,
@@ -91,6 +95,9 @@ _BACKOFF_SECONDS = 0.05
 _PUT_EXAM, _UPDATE_EVENT, _UPDATE_STUDENT = range(3)
 # Order of the items in the decision transaction.
 _DECIDE_EXAM, _UPDATE_STUDENT_DECISION, _CHECK_SENSEI = range(3)
+# Order of the items in the removal transaction (RN020); the student's update
+# is last because it is left out when there is nothing to change on him.
+_REMOVE_EXAM, _UPDATE_EVENT_REMOVAL, _PUT_PENDING_REMOVAL, _UPDATE_STUDENT_REMOVAL = range(4)
 
 _CANCELLED = "TransactionCanceledException"
 _CONDITION_FAILED = "ConditionalCheckFailed"
@@ -631,3 +638,227 @@ def decide_exam(decided: Exam, expected: Graduation, approved: Student | None) -
         lambda reasons: _decision_error(decided, reasons),
         MSG_DECISION_TRY_AGAIN,
     )
+
+
+def _event_removal_item(exam: Exam, discount: bool) -> dict[str, Any]:
+    """The event's update in the removal: ``exam_removals`` + 1 and ``exam_count`` - 1.
+
+    Conditioned on the event existing and being open (RN016). ``exam_count``
+    is discounted only if ``discount``, and then only while it is above
+    zero, so it never goes negative. ``discount`` is False only for an exam
+    the counter never counted (written by hand; the API counts every
+    attendance).
+    """
+    update = f"ADD {EXAM_REMOVALS} :one"
+    condition = "attribute_exists(id) AND #status = :open"
+    values: dict[str, Any] = {":one": 1, ":open": EventStatus.OPEN.value}
+    if discount:
+        update += f", {EXAM_COUNT} :minus_one"
+        condition += f" AND {EXAM_COUNT} > :zero"
+        values |= {":minus_one": -1, ":zero": 0}
+    return {
+        "Update": {
+            "TableName": table(EVENTS_TABLE_ENV).name,
+            "Key": {"id": exam.event_id},
+            "UpdateExpression": update,
+            "ConditionExpression": condition,
+            "ExpressionAttributeNames": {"#status": "status"},
+            "ExpressionAttributeValues": values,
+        }
+    }
+
+
+def _student_removal_item(exam: Exam, stored: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The student's update in the removal, planned from the student as read (strongly consistent).
+
+    Removes ``exam_in_progress_id`` and ``exam_in_progress_event_id`` only if
+    the marker is this exam's, like the decision (RN005); subtracts 1 from
+    ``exam_count`` only if it is above zero. Each change carries its own
+    condition (the marker still this exam's, the counter still above zero),
+    plus ``attribute_exists(id)`` so no item is ever created. None when
+    there is nothing to change: the student is gone (data the API never
+    leaves: a student with exams is not deleted, RN018) or has neither the
+    marker of this exam nor a positive counter (an old exam without them).
+    """
+    if stored is None:
+        return None
+    removes: list[str] = []
+    adds: list[str] = []
+    conditions = ["attribute_exists(id)"]
+    values: dict[str, Any] = {}
+    if stored.get(EXAM_IN_PROGRESS) == exam.id:
+        removes = [EXAM_IN_PROGRESS, EXAM_IN_PROGRESS_EVENT]
+        conditions.append(f"{EXAM_IN_PROGRESS} = :exam_id")
+        values[":exam_id"] = exam.id
+    if int(stored.get(EXAM_COUNT, 0)) > 0:
+        adds.append(f"{EXAM_COUNT} :minus_one")
+        conditions.append(f"{EXAM_COUNT} > :zero")
+        values |= {":minus_one": -1, ":zero": 0}
+    if not removes and not adds:
+        return None
+    clauses = []
+    if removes:
+        clauses.append("REMOVE " + ", ".join(removes))
+    if adds:
+        clauses.append("ADD " + ", ".join(adds))
+    return {
+        "Update": {
+            "TableName": table(STUDENTS_TABLE_ENV).name,
+            "Key": {"id": exam.student_id},
+            "UpdateExpression": " ".join(clauses),
+            "ConditionExpression": " AND ".join(conditions),
+            "ExpressionAttributeValues": values,
+        }
+    }
+
+
+def _removal_items(
+    exam: Exam,
+    removed_by: str,
+    removed_at: str,
+    discount_event: bool,
+    student: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Return the items of the removal transaction, in ``_REMOVE_EXAM`` order."""
+    delete_exam = {
+        "Delete": {
+            "TableName": table(EXAMS_TABLE_ENV).name,
+            "Key": {"event_id": exam.event_id, "student_id": exam.student_id},
+            "ConditionExpression": "id = :exam_id AND #status = :in_progress",
+            "ExpressionAttributeNames": {"#status": "status"},
+            "ExpressionAttributeValues": {
+                ":exam_id": exam.id,
+                ":in_progress": ExamStatus.IN_PROGRESS.value,
+            },
+        }
+    }
+    items = [
+        delete_exam,
+        _event_removal_item(exam, discount_event),
+        answer_repo.pending_removal_put(exam, removed_by, removed_at),
+    ]
+    student_item = _student_removal_item(exam, student)
+    if student_item is not None:
+        items.append(student_item)
+    return items
+
+
+def _transact_removal(items: list[dict[str, Any]]) -> None:
+    table(EXAMS_TABLE_ENV).meta.client.transact_write_items(TransactItems=items)
+
+
+def _failed_at(reasons: list[str | None], index: int) -> bool:
+    """Whether the item at ``index`` of a cancelled transaction failed its condition."""
+    return index < len(reasons) and reasons[index] == _CONDITION_FAILED
+
+
+def _removed_exam_error(exam: Exam) -> DomainError:
+    """Translate the failed condition on the exam: deleted or replaced (404), decided (409).
+
+    The re-read is strongly consistent: it sees the concurrent removal or
+    decision that made the condition fail.
+
+    Raises:
+        ServiceUnavailableError: If the re-read kept throttling (503).
+    """
+    key = {"event_id": exam.event_id, "student_id": exam.student_id}
+    item = get_item_or_busy(table(EXAMS_TABLE_ENV), key, ConsistentRead=True)
+    if not item or item.get("id") != exam.id:
+        return NotFoundError(MSG_EXAM_NOT_FOUND)
+    return ConflictError(MSG_EXAM_DECIDED)
+
+
+def remove_exam(exam: Exam, removed_by: str, removed_at: str) -> None:
+    """Remove the attendance: delete the exam and free the student, in one transaction (RN020).
+
+    One ``TransactWriteItems`` of three or four items, whatever the number of
+    marks of the exam:
+
+    1. ``Delete`` of the exam, only if it is still this exam (``id``) and
+       ``IN_PROGRESS``: a decided exam is never deleted (RN010), and of two
+       simultaneous removals only one passes;
+    2. ``Update`` of the event: ``exam_removals`` + 1 and ``exam_count`` - 1
+       (RN016, RN018, #144), only if it exists, is open and the counter is
+       above zero;
+    3. ``Put`` of the exam's pending removal in ``Answers``
+       (``answer_repo.pending_removal_put``): the marks are deleted
+       afterwards, in the background, and this record says they may be left;
+    4. ``Update`` of the student (``_student_removal_item``): the marker and
+       its event leave only if they are this exam's, and ``exam_count`` - 1
+       only above zero (RN005, RN013, RN018). Left out when there is
+       nothing to change.
+
+    The student is read (strongly consistent) before each attempt to plan
+    the fourth item. A failed condition on the student (it changed since
+    that read) or on the event's counter (an exam the counter never counted)
+    plans again; on the exam or the event it is the answer, after a
+    strongly consistent re-read: exam deleted or replaced → 404, decided →
+    409 (RN010); event deleted → 404, closed → 400 (RN016).
+    ``TransactionConflict`` and throttling inside the transaction are
+    retried with a short backoff, as in the attendance; throttling of the
+    whole request is a 503 at once. Nothing is written in any refusal.
+
+    Args:
+        exam: The exam as read by the route (in progress).
+        removed_by: ``sub`` of the examiner, kept in the pending removal.
+        removed_at: Current UTC timestamp.
+
+    Raises:
+        NotFoundError: If the exam (or the event) is gone or was replaced.
+        ConflictError: If the exam was decided meanwhile, or the
+            transaction kept conflicting after every attempt.
+        ValidationError: If the event was closed meanwhile.
+        ServiceUnavailableError: If a read, the transaction or a re-read kept
+            throttling (503).
+    """
+    discount_event = True
+    last_error: DomainError = ConflictError(MSG_REMOVAL_TRY_AGAIN)
+    for attempt in range(_MAX_ATTEMPTS):
+        student = get_item_or_busy(
+            table(STUDENTS_TABLE_ENV), {"id": exam.student_id}, ConsistentRead=True
+        )
+        items = _removal_items(exam, removed_by, removed_at, discount_event, student)
+        try:
+            _transact_removal(items)
+            return
+        except ClientError as exc:
+            code = exc.response["Error"]["Code"]
+            if code in THROTTLING_ERRORS:
+                logger.warning("Removal transaction throttled after botocore retries: %s", code)
+                raise ServiceUnavailableError(MSG_SERVICE_BUSY) from exc
+            if code != _CANCELLED:
+                raise
+            reasons = [reason.get("Code") for reason in exc.response.get("CancellationReasons", [])]
+            if _failed_at(reasons, _REMOVE_EXAM):
+                raise _removed_exam_error(exam) from exc
+            if _failed_at(reasons, _UPDATE_EVENT_REMOVAL):
+                stored = get_item_or_busy(
+                    table(EVENTS_TABLE_ENV), {"id": exam.event_id}, ConsistentRead=True
+                )
+                if not stored:
+                    raise NotFoundError(MSG_EVENT_NOT_FOUND) from exc
+                if stored.get("status") != EventStatus.OPEN.value:
+                    raise ValidationError(MSG_EVENT_CLOSED) from exc
+                if int(stored.get(EXAM_COUNT, 0)) <= 0:
+                    logger.warning(
+                        "Exam %s removed without discounting exam_count of event %s (not counted)",
+                        exam.id,
+                        exam.event_id,
+                    )
+                    discount_event = False
+                last_error = ConflictError(MSG_REMOVAL_TRY_AGAIN)
+                continue
+            if _failed_at(reasons, _UPDATE_STUDENT_REMOVAL):
+                # The student changed after the read: plan again from a new read.
+                last_error = ConflictError(MSG_REMOVAL_TRY_AGAIN)
+                continue
+            if _THROTTLED_REASONS.intersection(reasons):
+                last_error = ServiceUnavailableError(MSG_SERVICE_BUSY)
+            elif _CONFLICT in reasons:
+                last_error = ConflictError(MSG_REMOVAL_TRY_AGAIN)
+            else:
+                raise
+            if attempt + 1 < _MAX_ATTEMPTS:
+                logger.info("Removal transaction retry %d after %s", attempt + 1, reasons)
+                time.sleep(_BACKOFF_SECONDS * 2**attempt * (1 + random.random()))
+    raise last_error
