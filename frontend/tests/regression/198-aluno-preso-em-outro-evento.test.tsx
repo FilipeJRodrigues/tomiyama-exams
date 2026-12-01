@@ -354,11 +354,24 @@ describe('Dia do exame: aluno preso num exame em andamento de outro evento (§ 6
 
       expect(within(situationCell(row)).getByText('Presente · Em andamento')).toBeVisible();
       expect(within(row).queryByText(ANY_LINE)).not.toBeInTheDocument();
-      const link = within(actionCell(row)).getByRole('link', {
+      const action = actionCell(row);
+      const link = within(action).getByRole('link', {
         name: 'Abrir exame de Helena Prado',
       });
       expect(link).toHaveAttribute('href', examPath(OPEN, HELENA));
-      expect(controls(actionCell(row))).toEqual(['Abrir exame']);
+      // RN020 (#199, decisão do responsável de 2026-11-30): o exame em andamento deste evento, com
+      // o evento aberto, ganha "Remover presença" ao lado de "Abrir exame". A lista continua exata:
+      // um só link, o deste evento (nunca o "… no evento …" do aluno preso em outro), e nunca
+      // "Confirmar presença".
+      expect(controls(action)).toEqual(['Abrir exame', 'Remover presença']);
+      expect(within(action).getAllByRole('link')).toEqual([link]);
+      expect(
+        within(action).getByRole('button', { name: 'Remover presença de Helena Prado' }),
+      ).toBeEnabled();
+      expect(
+        screen.queryByRole('button', { name: 'Confirmar presença de Helena Prado' }),
+        'o aluno presente neste evento nunca tem "Confirmar presença" (RN005)',
+      ).not.toBeInTheDocument();
     });
 
     it('rn005 aluno sem exame em andamento: "Confirmar presença", sem a linha', async () => {
