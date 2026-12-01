@@ -7,6 +7,7 @@ import { createHandlers } from '../../../src/mocks/handlers';
 import { server, TEST_API_URL } from '../../msw-server';
 import { renderApp } from '../../render';
 import { setViewportWidth } from '../../viewport';
+import { decideInProgress } from '../events/helpers';
 
 const OPEN = MOCK_EVENT_IDS.open;
 const CLOSED = MOCK_EVENT_IDS.closed;
@@ -47,8 +48,13 @@ function holdPosts() {
   };
 }
 
-/** Every GET of the open event's exams after the first POST answers stale (empty). */
+/**
+ * Every GET of the open event's exams after the first POST answers stale (empty). Helena's exam
+ * is decided first: in progress, her `exam_in_progress` in the students list keeps her present
+ * through the stale reload (#198).
+ */
 function staleAfterPost() {
+  decideInProgress(db);
   let posted = false;
   server.use(
     http.post(OPEN_EXAMS_URL, () => {

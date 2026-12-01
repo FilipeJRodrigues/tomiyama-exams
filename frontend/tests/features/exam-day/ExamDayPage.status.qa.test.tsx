@@ -15,7 +15,13 @@ import { holdExitTransitions } from '../../exitTransitions';
 import { server, TEST_API_URL } from '../../msw-server';
 import { renderApp } from '../../render';
 import { mediaMatches, setViewportWidth } from '../../viewport';
-import { EVENTS_URL, dialogGone, recordRequests, writes } from '../events/helpers';
+import {
+  EVENTS_URL,
+  decideInProgress,
+  dialogGone,
+  recordRequests,
+  writes,
+} from '../events/helpers';
 
 const OPEN = MOCK_EVENT_IDS.open;
 const CLOSED = MOCK_EVENT_IDS.closed;
@@ -77,6 +83,8 @@ describe('QA #137: Encerrar / Reabrir no Dia do exame, casos além da suíte', (
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 2, 12) });
     db = createMockDb({ includeShowcase: true });
+    // Since #198 an open event with an exam in progress is not closed: Helena's is decided.
+    decideInProgress(db);
     server.use(...createHandlers({ baseUrl: TEST_API_URL, db }));
   });
 
@@ -98,7 +106,7 @@ describe('QA #137: Encerrar / Reabrir no Dia do exame, casos além da suíte', (
         'true',
       );
     });
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     await dialogGone();
     const reopen = screen.getByRole('button', { name: `Reabrir evento ${OPEN_NAME}` });
     expect(reopen).toHaveFocus();
@@ -112,7 +120,7 @@ describe('QA #137: Encerrar / Reabrir no Dia do exame, casos além da suíte', (
     server.use(http.get(EVENTS_URL, () => HttpResponse.json(staleOpen)));
     await user.click(screen.getByRole('button', { name: `Encerrar evento ${OPEN_NAME}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     await dialogGone();
     expect(await screen.findByRole('note')).toHaveTextContent('Evento encerrado');
     // Give the invalidated reload time to land.
@@ -131,7 +139,7 @@ describe('QA #137: Encerrar / Reabrir no Dia do exame, casos além da suíte', (
     await user.click(screen.getByRole('button', { name: `Encerrar evento ${OPEN_NAME}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
     const exit = holdExitTransitions();
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     await screen.findByRole('status');
     fireEvent.click(screen.getByRole('button', { name: `Reabrir evento ${OPEN_NAME}` }));
     exit.release();
@@ -164,8 +172,9 @@ describe('QA #137: Encerrar / Reabrir no Dia do exame, casos além da suíte', (
     expect(trigger).toHaveTextContent(/^Encerrar evento$/);
     await user.click(trigger);
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
+    await within(dialog).findByRole('button', { name: 'Encerrar' });
     expect(dialog).toHaveTextContent(`Encerrar o evento “${name}” (21/11/2026)?`);
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     await dialogGone();
     expect(stored(OPEN)).toMatchObject({ name, status: 'CLOSED' });
     expect(screen.getByRole('button', { name: `Reabrir evento ${name}` })).toHaveFocus();
@@ -200,7 +209,7 @@ describe('QA #137: Encerrar / Reabrir no Dia do exame, casos além da suíte', (
     const { user } = await openExamDay();
     await user.click(screen.getByRole('button', { name: `Encerrar evento ${OPEN_NAME}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     await waitFor(() => {
       expect(screen.queryByRole('table', { name: LIST })).not.toBeInTheDocument();
     });
@@ -216,7 +225,7 @@ describe('QA #137: Encerrar / Reabrir no Dia do exame, casos além da suíte', (
     const { user } = await openExamDay();
     await user.click(screen.getByRole('button', { name: `Encerrar evento ${OPEN_NAME}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     const alert = await within(dialog).findByRole('alert');
     expect(alert).toHaveTextContent('Sem permissão');
     expect(alert).toHaveTextContent(message);
@@ -231,7 +240,7 @@ describe('QA #137: Encerrar / Reabrir no Dia do exame, casos além da suíte', (
     const { user } = await openExamDay();
     await user.click(screen.getByRole('button', { name: `Encerrar evento ${OPEN_NAME}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     const alert = await within(dialog).findByRole('alert');
     expect(alert).toHaveTextContent('Não foi possível encerrar');
     expect(alert).toHaveTextContent('Não foi possível falar com o servidor');

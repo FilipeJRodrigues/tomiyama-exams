@@ -12,6 +12,7 @@ import { createHandlers } from '../../../src/mocks/handlers';
 import { server, TEST_API_URL } from '../../msw-server';
 import { renderApp } from '../../render';
 import { setViewportWidth } from '../../viewport';
+import { decideInProgress } from '../events/helpers';
 
 const OPEN = MOCK_EVENT_IDS.open;
 const CLOSED = MOCK_EVENT_IDS.closed;
@@ -668,6 +669,8 @@ describe('exam day (§ 6.3)', () => {
     });
 
     it('rn008a keeps "Abrir exame" for the present students of a closed event', async () => {
+      // Helena's exam decided: in progress, she also gets "Abrir exame" of it here (#198).
+      decideInProgress(db);
       await renderApp({ route: `${ROUTE}?evento=${CLOSED}`, signedInAs: 'examiner' });
       const table = await screen.findByRole('table', { name: LIST });
 
@@ -681,6 +684,8 @@ describe('exam day (§ 6.3)', () => {
     });
 
     it('rn008a shows cards with only "Abrir exame" on the phone', async () => {
+      // Helena's exam decided: in progress, she also gets "Abrir exame" of it here (#198).
+      decideInProgress(db);
       setViewportWidth(390);
       await renderApp({ route: `${ROUTE}?evento=${CLOSED}`, signedInAs: 'examiner' });
       const list = await screen.findByRole('list', { name: LIST });

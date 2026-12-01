@@ -83,6 +83,7 @@ const EVENTS = [
 const roster = buildRoster(
   [student('a', 'Ana', true), student('b', 'Bruno', false), student('h', 'Helena', true)],
   [exam('h'), exam('fora-da-lista')],
+  'e1',
 );
 
 const open = { status: 'OPEN' } as const;

@@ -8,6 +8,7 @@ import {
   type MutationStatus,
   type QueryClient,
 } from '@tanstack/react-query';
+import { useState } from 'react';
 
 import { ApiError, NETWORK_ERROR_STATUS, type ApiClient } from './client';
 import { useApi } from './context';
@@ -507,6 +508,46 @@ export function useEventExams(eventId: string) {
     queryKey: queryKeys.eventExams(eventId),
     queryFn: () => listEventExams(api, eventId),
   });
+}
+
+/** What the closing confirmation knows of an event's exams in progress (#198). */
+export type InProgressCount =
+  { state: 'loading' } | { state: 'failed' } | { state: 'ready'; count: number };
+
+/**
+ * The exams in progress of an event, read for the closing confirmation (RN008a, RN016, #198):
+ * `GET /events/{id}/exams` goes to the API whenever the caller mounts, and the cached list
+ * (maybe old: the exam day keeps one) never stands in for that answer (`isFetchedAfterMount`).
+ * `failed`: the read failed after its retries; the confirmation goes on as before, and the API
+ * refuses the closing (409) if it must. Mount it once per opening of the confirmation.
+ *
+ * Counted once per mount: the first answer stays, and later reads of the same list (the exam
+ * day's, the window getting the focus back) do not change it. The confirmation never changes
+ * under the examiner, nor takes away the button that has the focus (§ 6.7); if the situation
+ * changed meanwhile, the API refuses the closing. This read itself does not reload on focus or
+ * reconnection; the exam day's list still does, and shares the cache.
+ */
+export function useEventInProgressCount(eventId: string): InProgressCount {
+  const api = useApi();
+  const query = useQuery({
+    queryKey: queryKeys.eventExams(eventId),
+    queryFn: () => listEventExams(api, eventId),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const [counted, setCounted] = useState<{ eventId: string; result: InProgressCount } | null>(null);
+  if (counted?.eventId === eventId) return counted.result;
+  if (!query.isFetchedAfterMount) return { state: 'loading' };
+  const result: InProgressCount =
+    query.isError || query.data === undefined
+      ? { state: 'failed' }
+      : {
+          state: 'ready',
+          count: query.data.filter((exam) => exam.status === 'IN_PROGRESS').length,
+        };
+  setCounted({ eventId, result });
+  return result;
 }
 
 export interface ExamSheetOptions {

@@ -5,6 +5,7 @@ import { http } from 'msw';
 import { expect } from 'vitest';
 
 import type { ExamEvent } from '../../../src/api/types';
+import type { MockDb } from '../../../src/mocks/data';
 import { server, TEST_API_URL } from '../../msw-server';
 import { renderApp } from '../../render';
 
@@ -22,6 +23,24 @@ export function makeEvent(id: string, fields: Partial<ExamEvent> = {}): ExamEven
     updated_at: '2026-10-01T12:00:00+00:00',
     ...fields,
   };
+}
+
+/**
+ * The sensei decided every exam in progress (Helena's, in the showcase data). Since #198 an open
+ * event with one is not closed (RN008a, RN016), and the exam day shows the student held by one
+ * in the other events.
+ */
+export function decideInProgress(db: MockDb): void {
+  db.exams = db.exams.map((exam) =>
+    exam.status === 'IN_PROGRESS'
+      ? {
+          ...exam,
+          status: 'APPROVED' as const,
+          decided_by_id: exam.created_by,
+          decided_at: '2026-11-21T15:00:00+00:00',
+        }
+      : exam,
+  );
 }
 
 /** The cells of each body row of the table, as text. */

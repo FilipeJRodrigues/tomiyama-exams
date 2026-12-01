@@ -2,9 +2,10 @@
  * Texts of the "Encerrar" / "Reabrir" action of an event (§ 6.5, RN016), shared by the button
  * that opens the confirmation (events list, exam day) and by `ChangeEventStatusDialog`.
  *
- * The effects written here (attendance and marking blocked, the sensei still deciding, RN008a)
- * are the API's rules; the screen only tells them, the API applies them.
+ * The effects written here (attendance and marking blocked; no closing with exams in progress,
+ * RN008a, #198) are the API's rules; the screen only tells them, the API applies them.
  */
+import { ApiError } from '../../api/client';
 import type { EventStatus, ExamEvent } from '../../api/types';
 import { formatDate } from '../../lib/dates';
 
@@ -62,6 +63,32 @@ export function statusChangeButtonText(status: EventStatus): string {
 export function statusChangeQuestion(event: ExamEvent): string {
   const what = `o evento “${event.name}” (${formatDate(event.exam_date)})`;
   return nextStatus(event.status) === 'CLOSED'
-    ? `Encerrar ${what}? A presença e a marcação dos itens ficam bloqueadas, mas o sensei ainda pode decidir os exames em andamento. O evento pode ser reaberto depois.`
+    ? `Encerrar ${what}? A presença e a marcação dos itens ficam bloqueadas. O evento pode ser reaberto depois.`
     : `Reabrir ${what}? A presença e a marcação dos itens voltam a ser permitidas.`;
+}
+
+/** How the API's 409 for closing with exams in progress starts (the count comes after it). */
+const CLOSING_REFUSAL_START = 'Não é possível encerrar o evento com exames em andamento.';
+
+/**
+ * Why an open event with exams in progress cannot be closed (RN008a, RN016, #198), in the words
+ * of the API's 409: `inProgress` students must have their exam decided or their attendance
+ * removed first.
+ */
+export function closingRefusal(inProgress: number): string {
+  const who = inProgress === 1 ? '1 aluno' : `${String(inProgress)} alunos`;
+  return `${CLOSING_REFUSAL_START} Decida ou remova a presença de ${who} primeiro.`;
+}
+
+/**
+ * The API refused the closing because the event has exams in progress (the 409 of
+ * `PUT /events/{id}`, `closingRefusal`). Not its other 409 ("Outra alteração está em andamento.
+ * Tente de novo."), after which a new try may go.
+ */
+export function isClosingRefusal(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    error.message.startsWith(CLOSING_REFUSAL_START)
+  );
 }

@@ -85,7 +85,7 @@ describe('QA #136: Encerrar / Reabrir, casos além da suíte', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
     resizeTo(390);
     await screen.findByRole('list', { name: 'Eventos' });
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     await dialogGone();
     const card = within(screen.getByRole('list', { name: 'Eventos' })).getAllByRole(
       'listitem',
@@ -123,7 +123,7 @@ describe('QA #136: Encerrar / Reabrir, casos além da suíte', () => {
     await user.click(screen.getByRole('button', { name: `Encerrar evento ${OPEN_NAME}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
     const exit = holdExitTransitions();
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     await screen.findByRole('status');
     fireEvent.click(screen.getByRole('button', { name: `Reabrir evento ${CLOSED_NAME}` }));
     exit.release();
@@ -141,7 +141,7 @@ describe('QA #136: Encerrar / Reabrir, casos além da suíte', () => {
     const { user } = await openEvents();
     await user.click(screen.getByRole('button', { name: `Encerrar evento ${OPEN_NAME}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     await dialogGone();
     const edit = await openEdit(user, OPEN_NAME);
     expect(statusSelect(edit).value).toBe('CLOSED');
@@ -156,6 +156,7 @@ describe('QA #136: Encerrar / Reabrir, casos além da suíte', () => {
     await waitFor(() => {
       expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toHaveFocus();
     });
+    await within(dialog).findByRole('button', { name: 'Encerrar' });
     await user.tab();
     expect(within(dialog).getByRole('button', { name: 'Encerrar' })).toHaveFocus();
     await user.keyboard('{Enter}');
@@ -174,8 +175,9 @@ describe('QA #136: Encerrar / Reabrir, casos além da suíte', () => {
     await screen.findByRole('list', { name: 'Eventos' });
     await user.click(screen.getByRole('button', { name: `Encerrar evento ${name}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
+    await within(dialog).findByRole('button', { name: 'Encerrar' });
     expect(dialog).toHaveTextContent(`Encerrar o evento “${name}” (21/11/2026)?`);
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     await dialogGone();
     expect(stored(MOCK_EVENT_IDS.open)).toMatchObject({ name, status: 'CLOSED' });
     expect(screen.getByRole('button', { name: `Reabrir evento ${name}` })).toHaveFocus();
@@ -190,7 +192,7 @@ describe('QA #136: Encerrar / Reabrir, casos além da suíte', () => {
     const { user } = await openEvents();
     await user.click(screen.getByRole('button', { name: `Encerrar evento ${OPEN_NAME}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     await waitFor(() => {
       expect(screen.queryByRole('table', { name: 'Eventos' })).not.toBeInTheDocument();
     });
@@ -203,7 +205,7 @@ describe('QA #136: Encerrar / Reabrir, casos além da suíte', () => {
     const { user } = await openEvents();
     await user.click(screen.getByRole('button', { name: `Encerrar evento ${OPEN_NAME}` }));
     const dialog = await screen.findByRole('dialog', { name: 'Encerrar evento' });
-    await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar' }));
     const alert = await within(dialog).findByRole('alert');
     expect(alert).toHaveTextContent('Não foi possível encerrar');
     expect(alert).toHaveTextContent('Não foi possível falar com o servidor');

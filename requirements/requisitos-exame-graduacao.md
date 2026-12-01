@@ -407,9 +407,17 @@ Login por e-mail/senha; "Cadastre-se" aberto (cria responsável).
   **data do evento** (não na data de hoje).
 - Tabela: aluno, idade, faixa atual, próximo exame, situação, ação
   (**"Confirmar presença"** para elegível sem exame · **"Abrir exame"** para presente ·
-  nada para bloqueado). No celular, lista de cartões.
+  nada para bloqueado, exceto o aluno preso num exame em andamento de **outro** evento).
+  No celular, lista de cartões.
+- Aluno preso num exame em andamento de **outro** evento (RN005; aberto ou encerrado): no
+  lugar de "Elegível", a situação mostra *"Exame em andamento em {evento} ({dd/mm/aaaa})"*
+  (ou *"Exame em andamento em outro evento"*, se o evento não for mais achado); ele conta em
+  **Bloqueados**, nunca tem "Confirmar presença" e tem **"Abrir exame"** do exame do outro
+  evento (sem link quando o evento não é achado), com o evento da tela aberto ou encerrado
+  *(decisão do responsável, 2026-11-30)*.
 - Estados: sem evento aberto ("Criar evento"), sem alunos, carregando, erro com "Tentar de
-  novo", evento encerrado (sem ações).
+  novo", evento encerrado (aviso e nenhum "Confirmar presença"; ficam só o "Abrir exame" dos
+  presentes, RN008a, e o do exame em andamento em outro evento).
 
 ### 6.4 Exame do aluno (examinadores) — inspeção → decisão
 - Cabeçalho: navegação "Dia do exame / {aluno}", idade, "Faixa X" ou "Grau na faixa X
@@ -455,6 +463,16 @@ Login por e-mail/senha; "Cadastre-se" aberto (cria responsável).
 ### 6.5 Faixas, Requisitos e Eventos (examinadores)
 CRUDs simples. Faixas na ordem da graduação (o examinador edita idade mínima e carência; nome,
 kyū, ordem, nível e cores, só o master); eventos do mais recente para o mais antigo, cada um com o seu perfil de requisitos (seletor com os perfis prontos; padrão: o **principal**; só leitura depois que o evento tem exames) *(decisão do responsável, 2026-11-12)*. Requisitos com filtro por faixa (padrão: Branca/Cinza) e por tipo.
+"Encerrar" um evento aberto (na lista de Eventos e no Dia do exame) abre uma confirmação que
+primeiro conta os exames em andamento do evento: com algum, mostra *"Não é possível encerrar o
+evento com exames em andamento. Decida ou remova a presença de 1 aluno primeiro."* (ou *"… de
+N alunos primeiro."*) e só "Fechar"; sem nenhum, pergunta *"Encerrar o evento “{nome}”
+({dd/mm/aaaa})? A presença e a marcação dos itens ficam bloqueadas. O evento pode ser reaberto
+depois."*. Se a contagem falhar, vale a confirmação, e a recusa da API (RN016) aparece na
+janela. Reabrir não conta nada *(decisão do responsável, 2026-11-30)*. A contagem é feita uma
+vez, ao abrir, e não muda com a janela aberta; se exames entrarem em andamento depois dela, a
+API recusa o encerramento, e a janela mostra a mensagem dela e só "Fechar" (as outras recusas
+deixam tentar de novo).
 Requisitos com seletor de perfil (padrão: o **principal**, com selo "Principal"; para quem
 não é master, o principal aparece com cadeado e só para leitura), botão "Novo perfil" (nome e
 perfil de origem, padrão: principal) e "Renomear" nos perfis que não são o principal. Um
