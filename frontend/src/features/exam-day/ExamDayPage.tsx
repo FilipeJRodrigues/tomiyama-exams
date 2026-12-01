@@ -22,6 +22,7 @@ import {
   IconPlus,
   IconSearch,
   IconUserCheck,
+  IconUserMinus,
 } from '@tabler/icons-react';
 import { useEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import { Link, useSearchParams } from 'react-router';
@@ -53,26 +54,50 @@ import { LoadError, LoadingState } from '../students/screenStates';
 import { BeltCell, Field, StatusText } from '../students/studentCells';
 import { ageLabel, dateLabel, nextExamLabel, studentStatus } from '../students/studentText';
 import { useRetryFocus } from '../students/useRetryFocus';
+import { RemoveAttendanceDialog, type RemovalTarget } from './RemoveAttendanceDialog';
 import {
   EVENT_PARAM,
   FILTER_LABELS,
   ROSTER_FILTERS,
   buildRoster,
+  canRemoveAttendance,
   chooseEvent,
   countByFilter,
   heldElsewhereLabel,
   heldEvent,
   isRosterFilter,
+  knownExamIds,
   matchesFilter,
-  mergeCreatedExams,
   rosterAction,
   searchRoster,
+  visibleExams,
   type RosterEntry,
   type RosterFilter,
 } from './examDayModel';
 
 const LIST_LABEL = 'Alunos do evento';
 const NO_EXAMS: readonly ExamView[] = [];
+const NO_REMOVED_EXAMS: ReadonlySet<string> = new Set();
+
+/**
+ * Marks the action buttons and links of a row with what they do and whose they are
+ * (`confirm:<student id>`, `open:<id>`, `remove:<id>`), so the focus can find the row's action
+ * again after the removal dialog, when the row may have changed (§ 6.7).
+ */
+const ROW_ACTION_ATTRIBUTE = 'data-roster-action';
+
+type RowActionKind = 'confirm' | 'open' | 'remove';
+
+function rowActionProps(kind: RowActionKind, studentId: string): Record<string, string> {
+  return { [ROW_ACTION_ATTRIBUTE]: `${kind}:${studentId}` };
+}
+
+/** The row action of this kind for the student, if it is on the screen. */
+function rowActionElement(kind: RowActionKind, studentId: string): HTMLElement | null {
+  const key = `${kind}:${studentId}`;
+  const elements = document.querySelectorAll<HTMLElement>(`[${ROW_ACTION_ATTRIBUTE}]`);
+  return Array.from(elements).find((element) => element.dataset.rosterAction === key) ?? null;
+}
 
 /** `Exame novembro/2026 · 21/11/2026 · Aberto`. */
 function eventLabel(event: ExamEvent): string {
@@ -222,6 +247,8 @@ interface ActionHandlers {
    * until the reload of the refusal is over (see `EventRoster`).
    */
   takeRefusedFocus: (studentId: string) => boolean;
+  /** "Remover presença" of the row (RN020): opens the confirmation. */
+  onRemove: (entry: RosterEntry) => void;
 }
 
 interface ConfirmButtonProps extends ActionHandlers {
@@ -257,6 +284,7 @@ function ConfirmButton({ event, student, onConfirmed, onFailed, onStart }: Confi
       size="sm"
       loading={confirm.isPending}
       aria-label={`Confirmar presença de ${student.full_name}`}
+      {...rowActionProps('confirm', student.id)}
       onClick={() => void handleClick()}
     >
       Confirmar presença
@@ -269,12 +297,14 @@ interface OpenExamLinkProps {
   to: string;
   /** Accessible name: `Abrir exame de {aluno}` (+ ` no evento {nome}` for another event). */
   label: string;
+  /** The student of the row. */
+  studentId: string;
   /** Asked at every render: true once when the link should take the focus. */
   takeFocus: () => boolean;
 }
 
 /** "Abrir exame": a link drawn as a button, to the exam screen (§ 6.4). */
-function OpenExamLink({ to, label, takeFocus }: OpenExamLinkProps) {
+function OpenExamLink({ to, label, studentId, takeFocus }: OpenExamLinkProps) {
   const ref = useRef<HTMLAnchorElement>(null);
   // Every render: the pending focus may arrive with any of them, and is consumed once.
   useEffect(() => {
@@ -289,8 +319,36 @@ function OpenExamLink({ to, label, takeFocus }: OpenExamLinkProps) {
       size="sm"
       leftSection={<IconClipboardList size={18} aria-hidden />}
       aria-label={label}
+      {...rowActionProps('open', studentId)}
     >
       Abrir exame
+    </Button>
+  );
+}
+
+interface RemoveButtonProps {
+  student: StudentView;
+  onClick: () => void;
+}
+
+/**
+ * "Remover presença" (RN020, #199): only opens the confirmation, so a secondary danger button
+ * (skill `tomiyama-design`): `light` red, whose text reads at 4.5:1 or more on its own
+ * background, at rest and on hover, in both schemes (also on a hovered table row: the background
+ * is opaque).
+ */
+function RemoveButton({ student, onClick }: RemoveButtonProps) {
+  return (
+    <Button
+      variant="light"
+      color="red"
+      size="sm"
+      leftSection={<IconUserMinus size={18} aria-hidden />}
+      aria-label={`Remover presença de ${student.full_name}`}
+      {...rowActionProps('remove', student.id)}
+      onClick={onClick}
+    >
+      Remover presença
     </Button>
   );
 }
@@ -308,12 +366,26 @@ function RowAction({ event, entry, ...handlers }: RowActionProps) {
     return <ConfirmButton event={event} student={student} {...handlers} />;
   }
   if (action === 'open') {
-    return (
+    const link = (
       <OpenExamLink
         to={examPath(event.id, student.id)}
         label={`Abrir exame de ${student.full_name}`}
+        studentId={student.id}
         takeFocus={() => handlers.takeFocus(student.id)}
       />
+    );
+    if (!canRemoveAttendance(entry, event)) return link;
+    // Side by side; on a narrow card or column the second one wraps to the next line (§ 6.7).
+    return (
+      <Group gap="xs" wrap="wrap">
+        {link}
+        <RemoveButton
+          student={student}
+          onClick={() => {
+            handlers.onRemove(entry);
+          }}
+        />
+      </Group>
     );
   }
   // The exam that holds the student in another event (RN005, #198): open or closed event here.
@@ -322,6 +394,7 @@ function RowAction({ event, entry, ...handlers }: RowActionProps) {
       <OpenExamLink
         to={examPath(held.id, student.id)}
         label={`Abrir exame de ${student.full_name} no evento ${held.name}`}
+        studentId={student.id}
         takeFocus={() => handlers.takeRefusedFocus(student.id)}
       />
     );
@@ -442,6 +515,14 @@ interface RefusedFocus {
   button: HTMLButtonElement | null;
 }
 
+/** The removal dialog (RN020): whose attendance, and whether the API removed it. */
+interface RemovalState {
+  target: RemovalTarget;
+  opened: boolean;
+  /** The 204 came: the focus goes to the row's "Confirmar presença" once it closes. */
+  removed: boolean;
+}
+
 /**
  * The list of one event (§ 6.3): active students with the eligibility on the event date
  * (RN015) and the exams already confirmed. Keyed by event, so search, filter and notices
@@ -452,13 +533,24 @@ interface EventRosterProps {
   /** Exams this session created in the event (201 of the confirmation). */
   created: readonly ExamView[];
   onCreated: (exam: ExamView) => void;
+  /** Exams this session saw go away (RN020): never shown again (`visibleExams`). */
+  removed: ReadonlySet<string>;
+  onExamsGone: (examIds: readonly string[]) => void;
   /** The title of the screen: the focus goes there when a notice closes or the list loads. */
   titleRef: RefObject<HTMLHeadingElement | null>;
   /** The events list is being read (a refused confirmation reloads it too). */
   eventsReloading: boolean;
 }
 
-function EventRoster({ event, created, onCreated, titleRef, eventsReloading }: EventRosterProps) {
+function EventRoster({
+  event,
+  created,
+  onCreated,
+  removed,
+  onExamsGone,
+  titleRef,
+  eventsReloading,
+}: EventRosterProps) {
   const students = useStudents({ active: true, reference_date: event.exam_date });
   const exams = useEventExams(event.id);
   const retryFocus = useRetryFocus([students, exams], titleRef);
@@ -468,7 +560,10 @@ function EventRoster({ event, created, onCreated, titleRef, eventsReloading }: E
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<RosterFilter>('all');
   const [failure, setFailure] = useState<Failure | null>(null);
-  const [confirmed, setConfirmed] = useState<StudentView | null>(null);
+  // The success notice: "Presença de {aluno} confirmada." or "… removida." (RN020).
+  const [success, setSuccess] = useState<string | null>(null);
+  const [removal, setRemoval] = useState<RemovalState | null>(null);
+  const removalDialogRef = useRef<HTMLDivElement>(null);
   // Separate from the notice, and good for the next render only.
   const pendingFocus = useRef<string | null>(null);
   // The last "Confirmar presença" clicked: with two confirmations in flight, only it may
@@ -499,6 +594,43 @@ function EventRoster({ event, created, onCreated, titleRef, eventsReloading }: E
     refusedFocus.current = null;
     if (refused.button?.isConnected !== true) focusIfLost(titleRef.current);
   });
+
+  /**
+   * The removal dialog is gone (§ 6.7). After the 204, the focus goes to the row's "Confirmar
+   * presença" (the row is back to how it was before the attendance), else to the title. After
+   * "Cancelar" or "Fechar", back to the row's "Remover presença"; if a refusal changed the row,
+   * to what it has now ("Confirmar presença" or "Abrir exame"), else to the title.
+   */
+  const removalClosed = () => {
+    const closing = removal;
+    setRemoval(null);
+    if (closing === null) return;
+    const id = closing.target.studentId;
+    const kinds: RowActionKind[] = closing.removed ? ['confirm'] : ['remove', 'confirm', 'open'];
+    focusIfLost([...kinds.map((kind) => rowActionElement(kind, id)), titleRef.current], {
+      leaving: [removalDialogRef.current],
+    });
+  };
+
+  // Rendered with every state of the list: it outlives a reload that empties the list.
+  const removalDialog = (
+    <RemoveAttendanceDialog
+      ref={removalDialogRef}
+      target={removal?.target ?? null}
+      opened={removal?.opened ?? false}
+      fullScreen={isMobile}
+      onClose={() => {
+        setRemoval((current) => current && { ...current, opened: false });
+      }}
+      onRemoved={(target) => {
+        setFailure(null);
+        setSuccess(`Presença de ${target.studentName} removida.`);
+        setRemoval((current) => current && { ...current, opened: false, removed: true });
+      }}
+      onExamsGone={onExamsGone}
+      onClosed={removalClosed}
+    />
+  );
 
   const closed = event.status !== 'OPEN';
   const closedNotice = closed && (
@@ -535,24 +667,31 @@ function EventRoster({ event, created, onCreated, titleRef, eventsReloading }: E
           }}
           retryFocus={retryFocus}
         />
+        {removalDialog}
       </Stack>
     );
   }
   if (students.data === undefined || exams.data === undefined) {
-    return <LoadingState label="Carregando alunos…" />;
+    return (
+      <>
+        <LoadingState label="Carregando alunos…" />
+        {removalDialog}
+      </>
+    );
   }
   if (students.data.length === 0) {
     return (
       <Stack gap="md">
         {closedNotice}
         <Text>Nenhum aluno ativo.</Text>
+        {removalDialog}
       </Stack>
     );
   }
 
   const beltsById = new Map((belts.data ?? []).map((belt) => [belt.id, belt]));
   const found = searchRoster(
-    buildRoster(students.data, mergeCreatedExams(exams.data, created), event.id),
+    buildRoster(students.data, visibleExams(exams.data, created, removed), event.id, removed),
     query,
   );
   const counts = countByFilter(found);
@@ -566,7 +705,7 @@ function EventRoster({ event, created, onCreated, titleRef, eventsReloading }: E
     },
     onStart: (student) => {
       setFailure(null);
-      setConfirmed(null);
+      setSuccess(null);
       pendingFocus.current = null;
       refusedFocus.current = null;
       lastStarted.current = student.id;
@@ -581,7 +720,7 @@ function EventRoster({ event, created, onCreated, titleRef, eventsReloading }: E
         (active === null || active === document.body) && lastStarted.current === student.id;
       if (stillHere || lost) pendingFocus.current = student.id;
       onCreated(exam);
-      setConfirmed(student);
+      setSuccess(`Presença de ${student.full_name} confirmada.`);
     },
     onFailed: (student, error, button) => {
       // Someone else confirmed first: the reloaded list already shows "Abrir exame".
@@ -603,6 +742,21 @@ function EventRoster({ event, created, onCreated, titleRef, eventsReloading }: E
       if (refusedFocus.current?.studentId !== studentId) return false;
       refusedFocus.current = null;
       return focusIsLost();
+    },
+    onRemove: (entry) => {
+      // The notices were about an earlier action.
+      setFailure(null);
+      setSuccess(null);
+      setRemoval({
+        target: {
+          eventId: event.id,
+          studentId: entry.student.id,
+          studentName: entry.student.full_name,
+          examIds: knownExamIds(entry, event.id),
+        },
+        opened: true,
+        removed: false,
+      });
     },
   };
 
@@ -652,7 +806,7 @@ function EventRoster({ event, created, onCreated, titleRef, eventsReloading }: E
           }}
         />
       </Group>
-      {confirmed && (
+      {success !== null && (
         <Alert
           color="green"
           variant="light"
@@ -661,11 +815,11 @@ function EventRoster({ event, created, onCreated, titleRef, eventsReloading }: E
           withCloseButton
           closeButtonLabel="Fechar aviso"
           onClose={() => {
-            setConfirmed(null);
+            setSuccess(null);
             focusTitleOnceClosed();
           }}
         >
-          Presença de {confirmed.full_name} confirmada.
+          {success}
         </Alert>
       )}
       {failure && (
@@ -686,6 +840,7 @@ function EventRoster({ event, created, onCreated, titleRef, eventsReloading }: E
         </Alert>
       )}
       {list}
+      {removalDialog}
     </Stack>
   );
 }
@@ -704,7 +859,9 @@ interface StatusNotice {
 
 /**
  * § 6.3 exam day, examiners only: pick the event (default: the most recent open one,
- * kept in `?evento=`), then confirm attendance or open the exam of each student. Beside the
+ * kept in `?evento=`), then confirm attendance or open the exam of each student; a present
+ * student whose exam is in progress in the open event may have the attendance removed (RN020,
+ * with a confirmation that counts the marks that go with the exam). Beside the
  * picker, "Encerrar evento" / "Reabrir evento" (RN016) with the confirmation of the events
  * screen; the event stays selected after the change (it is in `?evento=`). A chosen event that
  * is not in the list (deleted meanwhile, or a link to one that is gone) is said so, and the
@@ -731,6 +888,8 @@ export function ExamDayPage() {
   const listShown = useRef(false);
   // Exams confirmed in this session, by event: a stale reload does not hide them.
   const [createdByEvent, setCreatedByEvent] = useState<Record<string, ExamView[]>>({});
+  // Exams this session saw go away (RN020), in any event: a stale reload does not show them.
+  const [removedExams, setRemovedExams] = useState<ReadonlySet<string>>(NO_REMOVED_EXAMS);
   const [changing, setChanging] = useState<StatusState | null>(null);
   const [notice, setNotice] = useState<StatusNotice | null>(null);
   const statusButtonRef = useRef<HTMLButtonElement>(null);
@@ -865,6 +1024,10 @@ export function ExamDayPage() {
                 ...current,
                 [exam.event_id]: [...(current[exam.event_id] ?? []), exam],
               }));
+            }}
+            removed={removedExams}
+            onExamsGone={(examIds) => {
+              setRemovedExams((current) => new Set([...current, ...examIds]));
             }}
           />
         ) : missing ? (

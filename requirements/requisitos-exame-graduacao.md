@@ -419,7 +419,8 @@ Login por e-mail/senha; "Cadastre-se" aberto (cria responsável).
 - Lista só os alunos **ativos**, em ordem alfabética, com a elegibilidade calculada na
   **data do evento** (não na data de hoje).
 - Tabela: aluno, idade, faixa atual, próximo exame, situação, ação
-  (**"Confirmar presença"** para elegível sem exame · **"Abrir exame"** para presente ·
+  (**"Confirmar presença"** para elegível sem exame · **"Abrir exame"** para presente, com
+  **"Remover presença"** no exame em andamento do evento aberto (abaixo) ·
   nada para bloqueado, exceto o aluno preso num exame em andamento de **outro** evento).
   No celular, lista de cartões.
 - Aluno preso num exame em andamento de **outro** evento (RN005; aberto ou encerrado): no
@@ -428,6 +429,18 @@ Login por e-mail/senha; "Cadastre-se" aberto (cria responsável).
   **Bloqueados**, nunca tem "Confirmar presença" e tem **"Abrir exame"** do exame do outro
   evento (sem link quando o evento não é achado), com o evento da tela aberto ou encerrado
   *(decisão do responsável, 2026-11-30)*.
+- **"Remover presença"** (RN020), ao lado de "Abrir exame", para o aluno presente cujo exame
+  neste evento está "Em andamento", com o evento aberto; nunca com o exame decidido, com o evento
+  encerrado nem para o aluno preso em outro evento. Abre uma confirmação que primeiro lê a ficha
+  do exame para contar as marcações (enquanto lê, só "Cancelar") e pergunta *"Remover a presença
+  de {aluno}? O exame será apagado. O aluno volta a poder ter a presença confirmada."*; com
+  marcações, *"O exame e 1 marcação serão apagados."* ou *"O exame e as N marcações serão
+  apagados."*; se a leitura falhar, *"O exame e as marcações feitas serão apagados."*. A contagem
+  é a da abertura e não muda com a janela aberta. O foco começa em "Cancelar". Se a situação
+  mudou (exame decidido, evento encerrado, exame já removido), a janela mostra a mensagem da API
+  e só "Fechar", e as listas são recarregadas; as outras recusas deixam tentar de novo. Depois da
+  remoção, o aviso *"Presença de {aluno} removida."*, e a linha volta a como era antes da
+  presença (em geral, "Confirmar presença") *(decisão do responsável, 2026-11-30)*.
 - Estados: sem evento aberto ("Criar evento"), sem alunos, carregando, erro com "Tentar de
   novo", evento encerrado (aviso e nenhum "Confirmar presença"; ficam só o "Abrir exame" dos
   presentes, RN008a, e o do exame em andamento em outro evento).

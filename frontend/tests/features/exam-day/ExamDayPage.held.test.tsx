@@ -111,7 +111,12 @@ describe('exam day, exam in progress (§ 6.3, RN005, #198)', () => {
       'href',
       examPath(OPEN, HELENA),
     );
-    expect(within(row).queryByRole('button')).toBeNull();
+    // No "Confirmar presença": the only button is "Remover presença" of this exam (RN020, #199).
+    expect(
+      within(row)
+        .queryAllByRole('button')
+        .map((button) => button.getAttribute('aria-label')),
+    ).toEqual(['Remover presença de Helena Prado']);
     expect(filterRadio(/^Presentes \(1\)$/)).toBeInTheDocument();
     expect(filterRadio(/^Elegíveis \(3\)$/)).toBeInTheDocument();
   });

@@ -67,8 +67,20 @@ const OPEN_ROWS = [
     'Roxa · 4 graus',
     'Faixa Marrom',
     'ElegívelPresente · Em andamento',
-    'Abrir exame',
+    // RN020 (#199): her exam is in progress in the open event.
+    'Abrir exameRemover presença',
   ],
+];
+
+/** The buttons and links of each card of `OPEN_ROWS`, in order. */
+const OPEN_ROW_CONTROLS = [
+  ['Confirmar presença'],
+  [],
+  ['Confirmar presença'],
+  [],
+  [],
+  [],
+  ['Abrir exame', 'Remover presença'],
 ];
 
 let db: MockDb;
@@ -428,7 +440,8 @@ describe('exam day (§ 6.3)', () => {
         expect(cards).toHaveLength(OPEN_ROWS.length);
         cards.forEach((card, index) => {
           const [name, ...values] = OPEN_ROWS[index]!;
-          const action = values.pop();
+          // The action cell of the table; the card's controls are in `OPEN_ROW_CONTROLS`.
+          values.pop();
           expect(within(card).getByRole('heading', { level: 2 })).toHaveTextContent(name!);
           expect(Array.from(card.querySelectorAll('dt')).map((dt) => dt.textContent)).toEqual([
             'Idade',
@@ -440,7 +453,7 @@ describe('exam day (§ 6.3)', () => {
             Array.from(card.querySelectorAll('dd')).map((dd) => dd.textContent.trim()),
           ).toEqual(values);
           const controls = Array.from(card.querySelectorAll('button, a[href]'));
-          expect(controls.map((control) => control.textContent)).toEqual(action ? [action] : []);
+          expect(controls.map((control) => control.textContent)).toEqual(OPEN_ROW_CONTROLS[index]);
         });
         expect(screen.getByRole('radiogroup', { name: 'Filtrar alunos' })).toBeInTheDocument();
         expect(screen.getByRole('searchbox', { name: 'Buscar por nome' })).toBeInTheDocument();

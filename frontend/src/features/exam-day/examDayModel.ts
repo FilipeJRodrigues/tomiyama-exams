@@ -63,19 +63,25 @@ export interface RosterEntry {
   heldElsewhere: ExamInProgress | null;
 }
 
+const NONE_REMOVED: ReadonlySet<string> = new Set();
+
 /**
  * Students in the API order (alphabetical), each with its exam in the event `eventId` and the
  * exam in progress that holds them elsewhere (`exam_in_progress` of `GET /students`).
+ * `removed`: ids of exams this session saw go away (RN020); an `exam_in_progress` that still
+ * names one (a list read before the removal, or an eventually consistent one) holds nobody.
  */
 export function buildRoster(
   students: readonly StudentView[],
   exams: readonly ExamView[],
   eventId: string,
+  removed: ReadonlySet<string> = NONE_REMOVED,
 ): RosterEntry[] {
   const byStudent = new Map(exams.map((exam) => [exam.student_id, exam]));
   return students.map((student) => {
     const exam = byStudent.get(student.id);
-    const inProgress = student.exam_in_progress ?? null;
+    const marker = student.exam_in_progress ?? null;
+    const inProgress = marker !== null && !removed.has(marker.exam_id) ? marker : null;
     const inProgressHere = inProgress !== null && inProgress.event_id === eventId;
     return {
       student,
@@ -97,6 +103,23 @@ export function mergeCreatedExams(
 ): ExamView[] {
   const known = new Set(fetched.map((exam) => exam.student_id));
   return [...fetched, ...created.filter((exam) => !known.has(exam.student_id))];
+}
+
+/**
+ * The exams of the event on the screen: the reloaded ones plus the ones this session created
+ * (`mergeCreatedExams`), without the ones this session saw go away (RN020: removed, or refused
+ * with 404 "Exame não encontrado"). Exam ids are never reused (a new attendance creates another
+ * id), so a removed id stays out for good: neither a reload that still brings it (eventually
+ * consistent) nor the 201 kept by `mergeCreatedExams` brings the row back. The removed ones leave
+ * before the merge, so a student confirmed again after the removal shows the new exam.
+ */
+export function visibleExams(
+  fetched: readonly ExamView[],
+  created: readonly ExamView[],
+  removed: ReadonlySet<string>,
+): ExamView[] {
+  const kept = (exam: ExamView) => !removed.has(exam.id);
+  return mergeCreatedExams(fetched.filter(kept), created.filter(kept));
 }
 
 export type RosterFilter = 'all' | 'eligible' | 'blocked' | 'present';
@@ -180,6 +203,41 @@ export function rosterAction(entry: RosterEntry, event: Pick<ExamEvent, 'status'
   if (entry.heldElsewhere) return heldEvent(entry.heldElsewhere) ? 'openElsewhere' : 'none';
   if (event.status !== 'OPEN') return 'none';
   return entry.student.eligibility.eligible ? 'confirm' : 'none';
+}
+
+/**
+ * RN020 (#199): "Remover presença" beside "Abrir exame" for a present student whose exam in this
+ * event is in progress (a present student whose exam the list does not bring yet is in progress,
+ * `exam_in_progress`), with the event open. Never for a decided exam (RN010), a closed event
+ * (RN016) or a student held in another event (that exam is not this event's). The API decides;
+ * the button only shows where the removal can work.
+ */
+export function canRemoveAttendance(entry: RosterEntry, event: Pick<ExamEvent, 'status'>): boolean {
+  if (event.status !== 'OPEN' || !entry.present) return false;
+  return (entry.exam?.status ?? 'IN_PROGRESS') === 'IN_PROGRESS';
+}
+
+/** The ids the screen knows of the student's exam in this event (list and `exam_in_progress`). */
+export function knownExamIds(entry: RosterEntry, eventId: string): string[] {
+  const ids = new Set<string>();
+  if (entry.exam) ids.add(entry.exam.id);
+  const marker = entry.student.exam_in_progress ?? null;
+  if (marker !== null && marker.event_id === eventId) ids.add(marker.exam_id);
+  return [...ids];
+}
+
+/**
+ * The question of the confirmation (RN020): with the marks the sheet counted at the opening, or
+ * without a number when that read failed (`null`). The API deletes every mark of the exam, also
+ * one made after the read.
+ */
+export function removeAttendanceQuestion(name: string, marks: number | null): string {
+  let deleted: string;
+  if (marks === null) deleted = 'O exame e as marcações feitas serão apagados.';
+  else if (marks === 0) deleted = 'O exame será apagado.';
+  else if (marks === 1) deleted = 'O exame e 1 marcação serão apagados.';
+  else deleted = `O exame e as ${String(marks)} marcações serão apagados.`;
+  return `Remover a presença de ${name}? ${deleted} O aluno volta a poder ter a presença confirmada.`;
 }
 
 /**
