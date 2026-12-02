@@ -34,7 +34,7 @@ makes the cleanup resumable: as long as it exists, some answers may be left.
 import logging
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -71,6 +71,7 @@ from repository.tables import (
     RETRYABLE_WRITE_ERRORS,
     THROTTLING_ERRORS,
     DeadlineExceededError,
+    count_items,
     get_item_or_busy,
     paginate,
     retry_throttled,
@@ -119,6 +120,33 @@ def list_by_exam(exam_id: str) -> dict[str, ExamAnswer]:
     )
     answers = (_from_item(item) for item in items)
     return {answer.requirement_id: answer for answer in answers}
+
+
+def count_answers(exam_id: str) -> int:
+    """Return how many answers (marks) the exam has, without reading them (RN020, #211).
+
+    One strongly consistent ``Query`` with ``Select="COUNT"`` on the exam's
+    partition, every page summed (``tables.count_items``): the window that
+    closes an event removing its attendances shows this number before the
+    examiner confirms, so a mark written a moment ago must be in it. It is
+    the same number as ``marked`` of THEORY plus PRACTICE in the exam sheet
+    (every answer is of an item of the sheet). Costs what reading the answers
+    would (1 RCU per 4 KB, about 0.27 KB per answer), at least 1 RCU.
+
+    The reserved partition ``REMOVALS_PARTITION`` is never an exam's answers:
+    0, without reading.
+
+    Raises:
+        ServiceUnavailableError: If the table kept throttling (503).
+    """
+    if exam_id == REMOVALS_PARTITION:
+        logger.warning("Answers of the reserved partition %s not counted as an exam's", exam_id)
+        return 0
+    return count_items(
+        table(ANSWERS_TABLE_ENV).query,
+        KeyConditionExpression=Key("exam_id").eq(exam_id),
+        ConsistentRead=True,
+    )
 
 
 def _guards(exam: Exam) -> list[dict[str, Any]]:
@@ -478,6 +506,32 @@ def start_cleanup(exam_id: str) -> bool:
     """
     return background.start(
         CLEANUP_FUNCTION_ENV, {"exam_id": exam_id}, f"cleanup of the answers of exam {exam_id}"
+    )
+
+
+def start_cleanup_many(exam_ids: Sequence[str]) -> bool:
+    """Start one background run that deletes the answers of several removed exams (RN020, #211).
+
+    For a request that removes several attendances at once (closing an event
+    removing its attendances): one asynchronous ``Invoke`` with
+    ``{"exam_ids": [...]}`` (repeated ids once, in order), so the exams are
+    cleaned one after the other at the pace of the cleanup, instead of one
+    run per exam in parallel, which would take the write capacity of
+    ``Answers`` from the marking in dev. Failure is handled as in
+    ``start_cleanup``. An empty list starts nothing.
+
+    Returns:
+        False if it could not be queued (the error is logged); the pending
+        removals stay for the next run. True if it was queued, or if there
+        was nothing to clean.
+    """
+    unique = list(dict.fromkeys(exam_ids))
+    if not unique:
+        return True
+    return background.start(
+        CLEANUP_FUNCTION_ENV,
+        {"exam_ids": unique},
+        f"cleanup of the answers of {len(unique)} exams ({', '.join(unique)})",
     )
 
 

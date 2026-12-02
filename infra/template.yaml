@@ -1280,6 +1280,10 @@ Resources:
             Path: /events/{id}/exams
             Method: POST
 
+  # Exams of an event (examiners only). With ?include=marked_count (#211, the
+  # window that closes the event removing its attendances), one strongly
+  # consistent Query with Select=COUNT in Answers per exam in progress: the
+  # table only, never an index.
   ListEventExamsFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -1295,6 +1299,9 @@ Resources:
             - Effect: Allow
               Action: dynamodb:BatchGetItem
               Resource: !GetAtt StudentsTable.Arn
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt AnswersTable.Arn
       Events:
         Api:
           Type: HttpApi
@@ -1536,7 +1543,8 @@ Resources:
             Method: DELETE
 
   # Background deletion of the answers of removed exams (no route; invoked
-  # only by the function above, InvocationType=Event). Reads the pending
+  # only by the function above, InvocationType=Event, with {"exam_id"}; one
+  # run for several exams takes {"exam_ids": [...]}, #211). Reads the pending
   # removals and each exam's answers (strongly consistent Query on Answers)
   # and deletes every answer with its -1 on the item's answer_count (a
   # TransactWriteItems of a Delete in Answers and an Update in Requirements),

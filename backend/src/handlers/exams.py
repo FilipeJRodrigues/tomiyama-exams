@@ -4,7 +4,8 @@
   ``{"student_id": ...}``); creates the exam in progress with target belt and
   kind computed on the event date.
 - ``GET /events/{id}/exams``: list the event's exams, with the student's name,
-  sorted by name.
+  sorted by name; ``?include=marked_count`` adds the number of marks of each
+  exam in progress (#211).
 - ``GET /events/{id}/exams/{student_id}``: the exam sheet (§ 6.4): exam, event,
   student, target belt, the belt's items in sheet order with their answers,
   and the score per kind (RN007, always recomputed).
@@ -34,7 +35,7 @@ from domain import dates, scoring, validation
 from domain import decisions as decision_rules
 from domain import exams as exam_rules
 from domain.answers import ExamAnswer
-from domain.errors import ConflictError, NotFoundError
+from domain.errors import ConflictError, NotFoundError, ValidationError
 from domain.events import ExamEvent
 from domain.exams import (
     MSG_ALREADY_CONFIRMED,
@@ -55,6 +56,7 @@ from handlers.http import (
     json_response,
     no_content,
     path_param,
+    query_param,
     require_examiner,
 )
 from repository import answers as answer_repo
@@ -66,6 +68,10 @@ from repository import settings as settings_repo
 from repository import students as student_repo
 
 logger = logging.getLogger(__name__)
+
+# Optional ``include`` of ``GET /events/{id}/exams`` (#211).
+INCLUDE_MARKED_COUNT = "marked_count"
+MSG_INVALID_INCLUDE = "Parâmetro include: use marked_count"
 
 
 def _event_or_404(event_id: str) -> ExamEvent:
@@ -112,14 +118,45 @@ def confirm_attendance(event: Event, context: Any) -> Response:
     return json_response(201, _exam_view(exam, student.full_name))
 
 
+def _includes_marked_count(event: Event) -> bool:
+    """Read the optional ``include`` query parameter of the event's exam list (#211).
+
+    Absent: False. ``marked_count``: True. Anything else, empty or repeated
+    (the HTTP API joins repeated values with commas) → 400.
+    """
+    raw = query_param(event, "include")
+    if raw is None:
+        return False
+    if raw != INCLUDE_MARKED_COUNT:
+        raise ValidationError(MSG_INVALID_INCLUDE)
+    return True
+
+
 @api_handler
 def list_event_exams(event: Event, context: Any) -> Response:
-    """List the exams of an event, sorted by student name."""
+    """List the exams of an event, sorted by student name.
+
+    With ``?include=marked_count`` (#211, the window that closes the event
+    removing the attendances of the exams in progress, RN016/RN020), each
+    exam in progress also has ``marked_count``, the number of its marks
+    (``answer_repo.count_answers``, one strongly consistent ``COUNT`` per
+    exam in progress), and each decided exam ``marked_count`` null; the
+    event's exams are then read strongly consistent too, since the window
+    decides on them. Without the parameter, the list is unchanged
+    (eventually consistent, no read of ``Answers``).
+
+    Checks, in order: login (401), examiner (403), ``include`` (400), event (404).
+    """
     require_examiner(current_user(event))
+    with_marked_count = _includes_marked_count(event)
     exam_event = _event_or_404(path_param(event, "id", not_found=MSG_EVENT_NOT_FOUND))
-    exams = exam_repo.list_by_event(exam_event.id)
+    exams = exam_repo.list_by_event(exam_event.id, consistent=with_marked_count)
     names = student_repo.get_names(exam.student_id for exam in exams)
     views = [_exam_view(exam, names.get(exam.student_id)) for exam in exams]
+    if with_marked_count:
+        for view, exam in zip(views, exams, strict=True):
+            in_progress = exam.status == ExamStatus.IN_PROGRESS
+            view["marked_count"] = answer_repo.count_answers(exam.id) if in_progress else None
     views.sort(key=lambda view: name_sort_key(view["student_name"], view["student_id"]))
     return json_response(200, views)
 

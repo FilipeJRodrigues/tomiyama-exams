@@ -64,6 +64,37 @@ def paginate(operation: Any, **kwargs: Any) -> Iterator[dict[str, Any]]:
         kwargs["ExclusiveStartKey"] = last_key
 
 
+def count_items(operation: Any, **kwargs: Any) -> int:
+    """Return how many items a scan or query matches (``Select="COUNT"``), over every page.
+
+    A ``COUNT`` returns no items, but DynamoDB still stops each page at 1 MB
+    of data read and returns ``LastEvaluatedKey``: the count of each page is
+    summed until there is none. The cost is that of reading the items (their
+    size), not of returning them.
+
+    Args:
+        operation: ``table.scan`` or ``table.query``.
+        **kwargs: Arguments forwarded to the operation (``Select`` is set here).
+
+    Raises:
+        ServiceUnavailableError: If a page kept throttling after botocore's retries (503).
+        ClientError: Any other DynamoDB error, unchanged.
+    """
+    kwargs["Select"] = "COUNT"
+    total = 0
+    while True:
+        try:
+            response = operation(**kwargs)
+        except ClientError as exc:
+            raise_if_throttled(exc, _describe(operation, kwargs))
+            raise
+        total += int(response.get("Count", 0))
+        last_key = response.get("LastEvaluatedKey")
+        if not last_key:
+            return total
+        kwargs["ExclusiveStartKey"] = last_key
+
+
 def _describe(operation: Any, kwargs: dict[str, Any]) -> str:
     """Describe a scan or query for the log, e.g. ``Query on Exams (index by_student)``."""
     name = getattr(operation, "__name__", "operation").capitalize()
