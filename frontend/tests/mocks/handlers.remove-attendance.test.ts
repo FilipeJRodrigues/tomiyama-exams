@@ -1,9 +1,9 @@
 /**
  * The simulated API removes an attendance confirmed by mistake like the backend (RN020, #199,
  * `backend/README.md`, "Remoção de presença"): `DELETE /events/{id}/exams/{student_id}` answers
- * 204 and deletes the exam and its marks, freeing the student; the refusals come in the order of
- * the README (401, 403, 404 of the event, 404 of the exam, 409 decided, 400 closed), and nothing
- * changes on a refusal.
+ * 204 and deletes the exam and its marks, freeing the student, in an open or a closed event (#210:
+ * the closed one stays closed); the refusals come in the order of the README (401, 403, 404 of the
+ * event, 404 of the exam, 409 decided), and nothing changes on a refusal.
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -123,14 +123,48 @@ describe('simulated API: removal of an attendance (RN020, #199)', () => {
     expect(snapshot()).toBe(before);
   });
 
-  it('rn020 an exam in progress in a closed event: 400 "Evento encerrado", nothing removed', async () => {
-    const examiner = await apiAs('examiner');
-    db.events = db.events.map((event) =>
-      event.id === OPEN ? { ...event, status: 'CLOSED' as const } : event,
-    );
-    const before = snapshot();
-    const refused = await failure(removeAttendance(examiner, OPEN, HELENA));
-    expect([refused.status, refused.message]).toEqual([400, 'Evento encerrado']);
-    expect(snapshot()).toBe(before);
+  describe('closed event (#210, decision of 2026-12-02)', () => {
+    beforeEach(() => {
+      db.events = db.events.map((event) =>
+        event.id === OPEN ? { ...event, status: 'CLOSED' as const } : event,
+      );
+    });
+
+    it('rn020 an exam in progress in a closed event: 204, as in the open one, and the event stays closed', async () => {
+      const api = await apiAs('examiner');
+      await expect(removeAttendance(api, OPEN, HELENA)).resolves.toBeUndefined();
+
+      expect(db.events.find((event) => event.id === OPEN)?.status).toBe('CLOSED');
+      expect(db.exams.some((exam) => exam.id === HELENA_EXAM)).toBe(false);
+      expect(db.answers.some((answer) => answer.exam_id === HELENA_EXAM)).toBe(false);
+      expect(helena().examCount).toBe(0);
+      const students = await listStudents(api, { active: true });
+      expect(students.find((student) => student.id === HELENA)?.exam_in_progress).toBeNull();
+    });
+
+    it('rn016 after the removal the closed event still takes no attendance; another open event does', async () => {
+      const api = await apiAs('examiner');
+      await removeAttendance(api, OPEN, HELENA);
+
+      const refused = await failure(confirmAttendance(api, OPEN, HELENA));
+      expect([refused.status, refused.message]).toEqual([400, 'Evento encerrado']);
+      await updateEvent(api, CLOSED, { name: 'Exame março/2026', status: 'OPEN' });
+      const again = await confirmAttendance(api, CLOSED, HELENA);
+      expect(again).toMatchObject({ event_id: CLOSED, student_id: HELENA, status: 'IN_PROGRESS' });
+    });
+
+    it('rn020 refusals in a closed event: 409 decided and 404, and nothing changes', async () => {
+      const examiner = await apiAs('examiner');
+      const before = snapshot();
+      const cases: [Promise<unknown>, number, string][] = [
+        [removeAttendance(examiner, CLOSED, ELIDA), 409, 'Exame já decidido'],
+        [removeAttendance(examiner, OPEN, ANA), 404, 'Exame não encontrado'],
+      ];
+      for (const [request, status, message] of cases) {
+        const refused = await failure(request);
+        expect([refused.status, refused.message]).toEqual([status, message]);
+      }
+      expect(snapshot()).toBe(before);
+    });
   });
 });

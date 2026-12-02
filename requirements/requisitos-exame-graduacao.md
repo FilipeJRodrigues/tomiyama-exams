@@ -426,7 +426,8 @@ Login por e-mail/senha; "Cadastre-se" aberto (cria responsável).
   **data do evento** (não na data de hoje).
 - Tabela: aluno, idade, faixa atual, próximo exame, situação, ação
   (**"Confirmar presença"** para elegível sem exame · **"Abrir exame"** para presente, com
-  **"Remover presença"** no exame em andamento do evento aberto (abaixo) ·
+  **"Remover presença"** no exame em andamento deste evento, aberto ou encerrado (abaixo)
+  *(decisão do responsável, 2026-12-02)* ·
   nada para bloqueado, exceto o aluno preso num exame em andamento de **outro** evento).
   No celular, lista de cartões.
 - Aluno preso num exame em andamento de **outro** evento (RN005; aberto ou encerrado): no
@@ -437,22 +438,28 @@ Login por e-mail/senha; "Cadastre-se" aberto (cria responsável).
   *(decisão do responsável, 2026-11-30)*.
 - **"Remover presença"** (RN020), junto de "Abrir exame" (na mesma célula ou no mesmo cartão,
   ao lado ou embaixo, conforme a largura), para o aluno presente cujo exame neste evento está
-  "Em andamento", com o evento aberto; nunca com o exame decidido, com o evento
-  encerrado nem para o aluno preso em outro evento. Abre uma confirmação que primeiro lê a ficha
-  do exame para contar as marcações (enquanto lê, só "Cancelar") e pergunta *"Remover a presença
-  de {aluno}? O exame será apagado. O aluno volta a poder ter a presença confirmada."*; com
-  marcações, *"O exame e 1 marcação serão apagados."* ou *"O exame e as N marcações serão
-  apagados."*; se a leitura falhar, *"O exame e as marcações feitas serão apagados."*. A contagem
-  é a da abertura e não muda com a janela aberta. O foco começa em "Cancelar". Se a situação
-  mudou (exame decidido, evento encerrado, exame já removido), a janela mostra a mensagem da API
-  e só "Fechar", e as listas são recarregadas; quando a própria leitura da ficha já mostra a
-  mudança (exame decidido, ou 404), a janela vai direto a esse estado, sem enviar a remoção. As
-  outras recusas deixam tentar de novo. Depois da
-  remoção, o aviso *"Presença de {aluno} removida."*, e a linha volta a como era antes da
-  presença (em geral, "Confirmar presença") *(decisão do responsável, 2026-11-30)*.
+  "Em andamento", com o evento aberto ou encerrado, sem reabri-lo *(decisão do responsável,
+  2026-12-02)*; nunca com o exame decidido nem para o aluno preso em outro evento. Abre uma
+  confirmação que primeiro lê a ficha do exame para contar as marcações (enquanto lê, só
+  "Cancelar") e pergunta *"Remover a presença de {aluno}? O exame será apagado. O aluno volta a
+  poder ter a presença confirmada."*; com marcações, *"O exame e 1 marcação serão apagados."* ou
+  *"O exame e as N marcações serão apagados."*; se a leitura falhar, *"O exame e as marcações
+  feitas serão apagados."*. Com o evento da tela encerrado, a última frase passa a ser *"O aluno
+  fica livre para ter a presença confirmada em outro evento."*, porque a presença não pode ser
+  confirmada de novo nele (RN016) *(decisão do responsável, 2026-12-02)*. A contagem é a da
+  abertura e não muda com a janela aberta. O foco começa em "Cancelar". Se a situação mudou
+  (exame decidido, exame já removido), a janela mostra a mensagem da API e só "Fechar", e as
+  listas são recarregadas; o evento encerrado com a janela aberta não é mudança de situação, e a
+  remoção passa *(decisão do responsável, 2026-12-02)*. Quando a própria leitura da ficha já
+  mostra a mudança (exame decidido, ou 404), a janela vai direto a esse estado, sem enviar a
+  remoção. As outras recusas deixam tentar de novo. Depois da remoção, o aviso *"Presença de
+  {aluno} removida."*, e a linha volta a como era antes da presença (em geral, "Confirmar
+  presença") *(decisão do responsável, 2026-11-30)*; no evento encerrado, a linha fica sem
+  "Confirmar presença" (RN016) *(decisão do responsável, 2026-12-02)*.
 - Estados: sem evento aberto ("Criar evento"), sem alunos, carregando, erro com "Tentar de
-  novo", evento encerrado (aviso e nenhum "Confirmar presença"; ficam só o "Abrir exame" dos
-  presentes, RN008a, e o do exame em andamento em outro evento).
+  novo", evento encerrado (aviso e nenhum "Confirmar presença"; ficam o "Abrir exame" dos
+  presentes, RN008a, o "Remover presença" dos exames em andamento deste evento, RN020, e o
+  "Abrir exame" do exame em andamento em outro evento) *(decisão do responsável, 2026-12-02)*.
 
 ### 6.4 Exame do aluno (examinadores) — inspeção → decisão
 - Cabeçalho: navegação "Dia do exame / {aluno}", idade, "Faixa X" ou "Grau na faixa X

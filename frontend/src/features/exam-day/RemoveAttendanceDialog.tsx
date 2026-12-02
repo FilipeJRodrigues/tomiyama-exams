@@ -10,6 +10,7 @@ import {
   useRemovalOutdated,
   useRemoveAttendance,
 } from '../../api/queries';
+import type { EventStatus } from '../../api/types';
 import { useSendLock } from '../../lib/sendLock';
 import { focusIsLost } from '../exam/focus';
 import { verdictButtonProps } from '../exam/verdictButton';
@@ -19,6 +20,11 @@ import { removeAttendanceQuestion } from './examDayModel';
 /** The attendance to remove (RN020): a student of the list, in the event of the list. */
 export interface RemovalTarget {
   eventId: string;
+  /**
+   * The event as the screen showed it at the opening: open or closed (#210). Only the last
+   * sentence of the question depends on it; the removal goes the same way in both.
+   */
+  eventStatus: EventStatus;
   studentId: string;
   studentName: string;
   /** Ids the screen knows of the student's exam in the event (`knownExamIds`). */
@@ -63,10 +69,11 @@ interface ContentProps {
 
 /**
  * The question and the buttons. Waits for the sheet with no way to confirm meanwhile; the count
- * of marks is that of the opening. A refusal that says the situation changed (decided, closed,
- * removed elsewhere) shows the API's message and only "Fechar"; the others leave "Remover
- * presença" for a new try. A sheet that already shows the change (the exam decided, or a 404)
- * goes straight to that refusal, with no question and no "Remover presença" (#199). The first
+ * of marks is that of the opening. A refusal that says the situation changed (decided, removed
+ * elsewhere; `isRemovalOutdated`) shows the API's message and only "Fechar"; the others leave
+ * "Remover presença" for a new try. A closed event is not one of them: it takes the removal
+ * (#210). A sheet that already shows the change (the exam decided, or a 404) goes straight to
+ * that refusal, with no question and no "Remover presença" (#199). The first
  * button is the same element in every state ("Cancelar", then "Fechar"): it has the focus at the
  * opening (a destructive action), keeps it when the sheet shows the change, and takes the one the
  * removed "Remover presença" had.
@@ -117,7 +124,7 @@ function RemoveAttendanceContent({
     const count = marks.state === 'ready' ? marks.count : null;
     body = (
       <Text style={{ overflowWrap: 'anywhere' }}>
-        {removeAttendanceQuestion(target.studentName, count)}
+        {removeAttendanceQuestion(target.studentName, count, target.eventStatus)}
       </Text>
     );
   }
@@ -173,7 +180,8 @@ function RemoveAttendanceContent({
 
 /**
  * Confirmation of "Remover presença" (§ 6.3, RN020, #199): `DELETE /events/{id}/exams/{student_id}`
- * undoes an attendance confirmed by mistake, without approving or failing the student. The
+ * undoes an attendance confirmed by mistake, without approving or failing the student, in an open
+ * or a closed event (#210: the event stays closed; only the question's last sentence changes). The
  * question counts the marks that go with the exam, read from the sheet once per opening
  * (`useExamMarkCount`). The API decides; its message stays in the dialog. A sheet that already
  * shows the exam decided, or a read that gets a 404, says so as the API's refusal would, and the
