@@ -3,14 +3,16 @@
  * undone without approving or failing the student.
  *
  * - Where the button shows: beside "Abrir exame" of a present student whose exam is in progress,
- *   with the event open; never for a decided exam, a closed event or a student held in another
- *   event.
+ *   with the event open or closed (#210); never for a decided exam or a student held in another
+ *   event. The closed event itself is in `ExamDayPage.removeClosed.test.tsx`.
  * - The confirmation: reads the sheet once per opening (loading, 0, 1 and N marks, a failed read,
  *   the count frozen while open), "Cancelar" with the first focus, `Esc`.
  * - The 204: the notice, the row back to "Confirmar presença" with the focus (or the title), the
  *   reloads, and the exam never back (stale reload, the 201 kept by `mergeCreatedExams`).
- * - Each refusal: outdated (decided, closed, removed elsewhere) → the message, only "Fechar" and
- *   the lists reload; "Tente de novo" and 503 → a new try; the focus a real browser drops.
+ * - Each refusal: outdated (decided, removed elsewhere) → the message, only "Fechar" and the lists
+ *   reload; "Tente de novo" and 503 → a new try; the focus a real browser drops. The event closed
+ *   with the dialog open does not stop the removal (#210); the 400 "Evento encerrado" of an older
+ *   API is still taken as outdated.
  * - Keyboard and the phone (390 px and 320 px).
  */
 import { focusManager, type QueryClient } from '@tanstack/react-query';
@@ -224,12 +226,14 @@ describe('exam day, "Remover presença" (§ 6.3, RN020, #199)', () => {
       expect(screen.queryByRole('button', { name: /^Remover presença/ })).toBeNull();
     });
 
-    it('rn020 not in a closed event, even with the exam in progress', async () => {
+    it('rn020 also in a closed event, with the exam in progress (#210, decision of 2026-12-02)', async () => {
       setEventStatus(OPEN, 'CLOSED');
       await openExamDay(`${ROUTE}?evento=${OPEN}`);
       expect(screen.getByRole('note')).toHaveTextContent('Evento encerrado');
-      expect(controls(rowOf('Helena Prado'))).toEqual([OPEN_HELENA]);
-      expect(screen.queryByRole('button', { name: /^Remover presença/ })).toBeNull();
+      expect(controls(rowOf('Helena Prado'))).toEqual([OPEN_HELENA, REMOVE_HELENA]);
+      expect(screen.getAllByRole('button', { name: /^Remover presença de / })).toHaveLength(1);
+      // RN016: still no "Confirmar presença" in the closed event.
+      expect(screen.queryByRole('button', { name: /^Confirmar presença/ })).toBeNull();
     });
 
     it('rn020 not for a student held by an exam in progress in another event', async () => {
@@ -467,14 +471,6 @@ describe('exam day, "Remover presença" (§ 6.3, RN020, #199)', () => {
         focus: { role: 'link', name: OPEN_HELENA },
       },
       {
-        what: '400 "Evento encerrado"',
-        change: () => {
-          setEventStatus(OPEN, 'CLOSED');
-        },
-        message: 'Evento encerrado',
-        focus: { role: 'link', name: OPEN_HELENA },
-      },
-      {
         what: '404 "Exame não encontrado"',
         change: () => {
           db.exams = db.exams.filter((exam) => exam.id !== HELENA_EXAM);
@@ -521,6 +517,71 @@ describe('exam day, "Remover presença" (§ 6.3, RN020, #199)', () => {
         expect(screen.queryByText(NOTICE)).toBeNull();
       },
     );
+
+    it('rn020 the event closed while the dialog is open: the removal goes (204), never as a changed situation (#210)', async () => {
+      const { user, dialog, queryClient } = await openRemoval();
+      const confirm = await confirmButton(dialog);
+      // Another examiner closes the event while the dialog is open.
+      setEventStatus(OPEN, 'CLOSED');
+      await user.click(confirm);
+      await dialogGone();
+
+      expect(screen.getByRole('status')).toHaveTextContent(NOTICE);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(helenaExamStored()).toBe(false);
+      expect(db.events.find((event) => event.id === OPEN)?.status).toBe('CLOSED');
+      expect(
+        within(rowOf('Helena Prado')).queryByRole('button', { name: REMOVE_HELENA }),
+      ).toBeNull();
+      await settle(queryClient);
+      // The focus is never lost: on what the row has, or on the title (§ 6.7).
+      const title = screen.getByRole('heading', { level: 1, name: 'Dia do exame' });
+      const confirmHere = within(rowOf('Helena Prado')).queryByRole('button', {
+        name: CONFIRM_HELENA,
+      });
+      expect([title, confirmHere]).toContain(document.activeElement);
+    });
+
+    it('rn020 an older API still answering 400 "Evento encerrado" (during the deploy): the message, only "Fechar", and the lists reload', async () => {
+      const reads = recordListReads();
+      const { user, dialog, queryClient } = await openRemoval();
+      const confirm = await confirmButton(dialog);
+      setEventStatus(OPEN, 'CLOSED');
+      server.use(
+        http.delete(
+          HELENA_URL,
+          () => HttpResponse.json({ message: 'Evento encerrado' }, { status: 400 }),
+          { once: true },
+        ),
+      );
+      const before = { ...reads };
+      await user.click(confirm);
+
+      const alert = await within(dialog).findByRole('alert');
+      expect(alert).toHaveTextContent(FAILURE);
+      expect(alert).toHaveTextContent('Evento encerrado');
+      expect(within(dialog).queryByRole('button', { name: TITLE })).toBeNull();
+      expect(within(dialog).queryByRole('button', { name: 'Cancelar' })).toBeNull();
+      await waitFor(() => {
+        expect(visibleClose(dialog)).toHaveFocus();
+      });
+
+      await settle(queryClient);
+      expect(reads.students).toBeGreaterThan(before.students);
+      expect(reads.exams).toBeGreaterThan(before.exams);
+      expect(reads.events).toBeGreaterThan(before.events);
+      expect(screen.getByRole('note')).toHaveTextContent('Evento encerrado');
+      expect(helenaExamStored()).toBe(true);
+
+      // The closed event keeps "Remover presença" (#210): the focus goes back to it.
+      await user.keyboard('{Enter}');
+      await dialogGone();
+      await waitFor(() => {
+        expect(
+          within(rowOf('Helena Prado')).getByRole('button', { name: REMOVE_HELENA }),
+        ).toHaveFocus();
+      });
+    });
 
     it.each([
       { status: 409, message: TRY_AGAIN },

@@ -169,7 +169,7 @@ describe('exam day: focus and confirmed exams across reloads (§ 6.3, RN005, RN0
     expect(within(rowOf(back, 'Ana Souza')).getByRole('link')).not.toHaveFocus();
   });
 
-  it('keeps the merged exam with only "Abrir exame" once the event is closed', async () => {
+  it('keeps the merged exam with "Abrir exame" and "Remover presença" once the event is closed', async () => {
     staleAfterPost();
     const { user } = await renderApp({ route: ROUTE, signedInAs: 'examiner' });
     const table = await screen.findByRole('table', { name: LIST });
@@ -187,7 +187,12 @@ describe('exam day: focus and confirmed exams across reloads (§ 6.3, RN005, RN0
     await screen.findByRole('note');
     await settle();
     const closedTable = screen.getByRole('table', { name: LIST });
-    expect(within(closedTable).queryAllByRole('button')).toHaveLength(0);
+    // No "Confirmar presença" (RN016); the exam in progress keeps "Remover presença" (RN020, #210).
+    expect(
+      within(closedTable)
+        .queryAllByRole('button')
+        .map((button) => button.getAttribute('aria-label')),
+    ).toEqual(['Remover presença de Ana Souza']);
     expect(
       within(rowOf(closedTable, 'Ana Souza')).getByRole('link', {
         name: 'Abrir exame de Ana Souza',

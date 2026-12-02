@@ -368,7 +368,8 @@ function RowAction({ event, entry, ...handlers }: RowActionProps) {
   if (action === 'open') {
     // Together; on a narrow card or column the second one wraps to the next line (§ 6.7). The
     // same group with or without "Remover presença": the link stays mounted, and keeps the focus,
-    // when a reload takes the button away (exam decided, event closed) or brings it.
+    // when a reload takes the button away (exam decided) or brings it. Open or closed event alike
+    // (#210).
     return (
       <Group gap="xs" wrap="wrap">
         <OpenExamLink
@@ -377,7 +378,7 @@ function RowAction({ event, entry, ...handlers }: RowActionProps) {
           studentId={student.id}
           takeFocus={() => handlers.takeFocus(student.id)}
         />
-        {canRemoveAttendance(entry, event) && (
+        {canRemoveAttendance(entry) && (
           <RemoveButton
             student={student}
             onClick={() => {
@@ -519,7 +520,10 @@ interface RefusedFocus {
 interface RemovalState {
   target: RemovalTarget;
   opened: boolean;
-  /** The 204 came: the focus goes to the row's "Confirmar presença" once it closes. */
+  /**
+   * The 204 came: the focus goes to the row's "Confirmar presença" once it closes, or to the title
+   * when the row has none (a closed event, #210).
+   */
   removed: boolean;
 }
 
@@ -618,9 +622,10 @@ function EventRoster({
   // The removal dialog closed while the lists were still being read (a refusal that says the
   // situation changed, or the 204, reloads them; "Fechar" may come first, #199): the focus went
   // back to the row as the screen still showed it. When a reload takes away the action that has
-  // it ("Remover presença" of an exam now decided, or of an event now closed), it goes to what
-  // the row has now, else to the title, never to the page (§ 6.7). A focus the examiner moved
-  // elsewhere stays, and ends the follow-up; so does the end of the reload.
+  // it ("Remover presença" of an exam now decided, or removed elsewhere; a closed event keeps it
+  // since #210), it goes to what the row has now, else to the title, never to the page (§ 6.7).
+  // A focus the examiner moved elsewhere stays, and ends the follow-up; so does the end of the
+  // reload.
   useEffect(() => {
     const pending = removalFocus.current;
     if (pending === null) return;
@@ -636,8 +641,9 @@ function EventRoster({
 
   /**
    * The removal dialog is gone (§ 6.7). After the 204, the focus goes to the row's "Confirmar
-   * presença" (the row is back to how it was before the attendance), else to the title. After
-   * "Cancelar" or "Fechar", back to the row's "Remover presença"; if a refusal changed the row,
+   * presença" (the row is back to how it was before the attendance), else to the title (a closed
+   * event, #210: the row has no action any more, RN016). After "Cancelar" or "Fechar", back to
+   * the row's "Remover presença"; if a refusal changed the row,
    * to what it has now ("Confirmar presença" or "Abrir exame"), else to the title. Followed until
    * the lists are reloaded (the effect above).
    */
@@ -794,6 +800,7 @@ function EventRoster({
       setRemoval({
         target: {
           eventId: event.id,
+          eventStatus: event.status,
           studentId: entry.student.id,
           studentName: entry.student.full_name,
           examIds: knownExamIds(entry, event.id),
@@ -904,8 +911,8 @@ interface StatusNotice {
 /**
  * § 6.3 exam day, examiners only: pick the event (default: the most recent open one,
  * kept in `?evento=`), then confirm attendance or open the exam of each student; a present
- * student whose exam is in progress in the open event may have the attendance removed (RN020,
- * with a confirmation that counts the marks that go with the exam). Beside the
+ * student whose exam is in progress in the event, open or closed (#210), may have the attendance
+ * removed (RN020, with a confirmation that counts the marks that go with the exam). Beside the
  * picker, "Encerrar evento" / "Reabrir evento" (RN016) with the confirmation of the events
  * screen; the event stays selected after the change (it is in `?evento=`). A chosen event that
  * is not in the list (deleted meanwhile, or a link to one that is gone) is said so, and the

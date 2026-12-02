@@ -3,7 +3,13 @@
  * action each row gets. Eligibility, age and next exam come from the API on the event
  * date (RN001–RN004, RN015); nothing here recalculates them.
  */
-import type { ExamEvent, ExamInProgress, ExamView, StudentView } from '../../api/types';
+import type {
+  EventStatus,
+  ExamEvent,
+  ExamInProgress,
+  ExamView,
+  StudentView,
+} from '../../api/types';
 import { matchesQuery } from '../../lib/text';
 import { dateLabel } from '../students/studentText';
 
@@ -193,7 +199,8 @@ export function heldEvent(held: ExamInProgress): HeldEvent | null {
 /**
  * RN005/RN016: "Abrir exame" for a present student, "Confirmar presença" for an eligible
  * one without exam, nothing for a blocked one. A closed event takes no new attendance, but
- * its exams still open (RN008a: the sensei decides the ones in progress; § 6.4 read-only).
+ * its exams still open (RN008a: the sensei decides the ones in progress, or an examiner removes
+ * the attendance, RN020; § 6.4 read-only).
  * A student held by an exam in progress in another event never gets "Confirmar presença"
  * (the API refuses it, RN005): "Abrir exame" of that exam, open or closed event on the screen,
  * or nothing when the API no longer finds its event.
@@ -208,12 +215,13 @@ export function rosterAction(entry: RosterEntry, event: Pick<ExamEvent, 'status'
 /**
  * RN020 (#199): "Remover presença" beside "Abrir exame" for a present student whose exam in this
  * event is in progress (a present student whose exam the list does not bring yet is in progress,
- * `exam_in_progress`), with the event open. Never for a decided exam (RN010), a closed event
- * (RN016) or a student held in another event (that exam is not this event's). The API decides;
- * the button only shows where the removal can work.
+ * `exam_in_progress`), with the event open or closed: a closed event still takes the removal of an
+ * exam held in progress there, without reopening it (#210, decision of 2026-12-02; RN008a, RN016).
+ * Never for a decided exam (RN010) or a student held in another event (that exam is not this
+ * event's). The API decides; the button only shows where the removal can work.
  */
-export function canRemoveAttendance(entry: RosterEntry, event: Pick<ExamEvent, 'status'>): boolean {
-  if (event.status !== 'OPEN' || !entry.present) return false;
+export function canRemoveAttendance(entry: RosterEntry): boolean {
+  if (!entry.present) return false;
   return (entry.exam?.status ?? 'IN_PROGRESS') === 'IN_PROGRESS';
 }
 
@@ -229,15 +237,24 @@ export function knownExamIds(entry: RosterEntry, eventId: string): string[] {
 /**
  * The question of the confirmation (RN020): with the marks the sheet counted at the opening, or
  * without a number when that read failed (`null`). The API deletes every mark of the exam, also
- * one made after the read.
+ * one made after the read. In a closed event the attendance cannot be confirmed there again
+ * (RN016), so the last sentence says the student is free for another event (#210).
  */
-export function removeAttendanceQuestion(name: string, marks: number | null): string {
+export function removeAttendanceQuestion(
+  name: string,
+  marks: number | null,
+  eventStatus: EventStatus,
+): string {
   let deleted: string;
   if (marks === null) deleted = 'O exame e as marcações feitas serão apagados.';
   else if (marks === 0) deleted = 'O exame será apagado.';
   else if (marks === 1) deleted = 'O exame e 1 marcação serão apagados.';
   else deleted = `O exame e as ${String(marks)} marcações serão apagados.`;
-  return `Remover a presença de ${name}? ${deleted} O aluno volta a poder ter a presença confirmada.`;
+  const after =
+    eventStatus === 'OPEN'
+      ? 'O aluno volta a poder ter a presença confirmada.'
+      : 'O aluno fica livre para ter a presença confirmada em outro evento.';
+  return `Remover a presença de ${name}? ${deleted} ${after}`;
 }
 
 /**

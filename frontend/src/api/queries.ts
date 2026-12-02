@@ -713,10 +713,13 @@ const MSG_EVENT_CLOSED = 'Evento encerrado';
 
 /**
  * A refusal of `DELETE /events/{id}/exams/{student_id}` that says the situation changed (RN020):
- * the exam was decided (409 "Exame já decidido", RN010), the event was closed (400 "Evento
- * encerrado", RN016), or there is no exam (404 "Exame não encontrado": removed by someone else)
- * or no event any more (404). Trying again cannot work. The other refusals (409 "Tente de novo",
- * 503, the network) may be sent again.
+ * the exam was decided (409 "Exame já decidido", RN010), or there is no exam (404 "Exame não
+ * encontrado": removed by someone else) or no event any more (404). Trying again cannot work. The
+ * other refusals (409 "Tente de novo", 503, the network) may be sent again.
+ *
+ * Since #210 (decision of 2026-12-02) the API removes the attendance in a closed event too, and no
+ * longer answers 400 "Evento encerrado" here. That 400 is still taken as a changed situation only
+ * for robustness: an older API may still be answering while the backend is deployed.
  */
 export function isRemovalOutdated(error: unknown): boolean {
   if (!(error instanceof ApiError)) return false;
