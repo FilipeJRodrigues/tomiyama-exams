@@ -206,12 +206,28 @@ export function confirmAttendance(
   return api.post<ExamView>(eventExamsPath(eventId), body);
 }
 
+function eventExamPath(eventId: string, studentId: string): string {
+  return `${eventExamsPath(eventId)}/${encodeURIComponent(studentId)}`;
+}
+
 export function getExamSheet(
   api: ApiClient,
   eventId: string,
   studentId: string,
 ): Promise<ExamSheet> {
-  return api.get<ExamSheet>(`${eventExamsPath(eventId)}/${encodeURIComponent(studentId)}`);
+  return api.get<ExamSheet>(eventExamPath(eventId, studentId));
+}
+
+/**
+ * `DELETE /events/{id}/exams/{student_id}` (RN020): undoes an attendance confirmed by mistake.
+ * The exam and its marks are deleted and the student is free again; 204 with no body.
+ */
+export function removeAttendance(
+  api: ApiClient,
+  eventId: string,
+  studentId: string,
+): Promise<void> {
+  return api.delete(eventExamPath(eventId, studentId));
 }
 
 function answerPath(eventId: string, studentId: string, requirementId: string): string {
@@ -578,6 +594,81 @@ export function useExamSheet(
   });
 }
 
+/** What the confirmation of "Remover presença" knows of the marks of the exam (RN020). */
+export type MarkCount =
+  | { state: 'loading' }
+  | { state: 'failed' }
+  | {
+      /**
+       * The sheet already shows that the removal cannot work (#199): the exam was decided (RN010)
+       * or the API does not find it (404, removed elsewhere) or its event. No `DELETE` goes.
+       */
+      state: 'outdated';
+      /**
+       * The refusal the `DELETE` would get (`isRemovalOutdated`): the 404 of the read as it came,
+       * or the API's 409 "Exame já decidido" for a decided exam.
+       */
+      error: ApiError;
+    }
+  | {
+      state: 'ready';
+      /** Items marked: `summary.THEORY.marked` + `summary.PRACTICE.marked`. */
+      count: number;
+      /** The exam the sheet brought (the one the removal deletes). */
+      examId: string;
+    };
+
+/** The count of a finished read of the sheet (`undefined`: it failed with `error`). */
+function markCountOf(sheet: ExamSheet | undefined, error: unknown): MarkCount {
+  if (sheet === undefined) {
+    return error instanceof ApiError && error.status === 404
+      ? { state: 'outdated', error }
+      : { state: 'failed' };
+  }
+  if (sheet.exam.status !== 'IN_PROGRESS') {
+    return { state: 'outdated', error: new ApiError(409, MSG_EXAM_ALREADY_DECIDED) };
+  }
+  return {
+    state: 'ready',
+    count: sheet.summary.THEORY.marked + sheet.summary.PRACTICE.marked,
+    examId: sheet.exam.id,
+  };
+}
+
+/**
+ * The marks of a student's exam, read for the confirmation of "Remover presença" (RN020, #199):
+ * `GET /events/{id}/exams/{student_id}`, the sheet the exam screen reads, goes to the API
+ * whenever the caller mounts; a cached sheet (maybe old) never stands in for that answer
+ * (`isFetchedAfterMount`). `failed`: the read failed after its retries; the confirmation goes on
+ * with a question that does not count. `outdated`: the sheet shows the exam decided, or the read
+ * got a 404; the confirmation says so as a refusal of the API (`useRemovalOutdated` catches the
+ * screen up). Mount it once per opening of the confirmation.
+ *
+ * Counted once per mount, as `useEventInProgressCount`: the first answer stays, and the read
+ * stops there (`enabled` turns false), so the removal that reloads what is under the event, or
+ * forgets this sheet, does not read it again while the dialog fades out. The question never
+ * changes under the examiner; a mark made after the read is deleted with the exam all the same.
+ */
+export function useExamMarkCount(eventId: string, studentId: string): MarkCount {
+  const api = useApi();
+  const key = hashKey(queryKeys.examSheet(eventId, studentId));
+  const [counted, setCounted] = useState<{ key: string; result: MarkCount } | null>(null);
+  const done = counted?.key === key;
+  const query = useQuery({
+    queryKey: queryKeys.examSheet(eventId, studentId),
+    queryFn: () => getExamSheet(api, eventId, studentId),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    enabled: !done,
+  });
+  if (done) return counted.result;
+  if (!query.isFetchedAfterMount) return { state: 'loading' };
+  const result = markCountOf(query.isError ? undefined : query.data, query.error);
+  setCounted({ key, result });
+  return result;
+}
+
 /**
  * `GET /examiners`: active examiners, to show who decided an exam and to choose the sensei
  * (§ 6.6). `enabled: false` skips the request (only the admin master chooses the sensei).
@@ -611,6 +702,113 @@ export function useConfirmAttendance(eventId: string) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.eventExams(eventId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.events });
       void queryClient.invalidateQueries({ queryKey: queryKeys.allStudents });
+    },
+  });
+}
+
+/** The 404 of an exam that does not exist (or no longer: decided elsewhere is a 409). */
+const MSG_EXAM_NOT_FOUND = 'Exame não encontrado';
+/** The 400 of a write on a closed event (RN016). */
+const MSG_EVENT_CLOSED = 'Evento encerrado';
+
+/**
+ * A refusal of `DELETE /events/{id}/exams/{student_id}` that says the situation changed (RN020):
+ * the exam was decided (409 "Exame já decidido", RN010), the event was closed (400 "Evento
+ * encerrado", RN016), or there is no exam (404 "Exame não encontrado": removed by someone else)
+ * or no event any more (404). Trying again cannot work. The other refusals (409 "Tente de novo",
+ * 503, the network) may be sent again.
+ */
+export function isRemovalOutdated(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status === 404) return true;
+  if (error.status === 409) return error.message === MSG_EXAM_ALREADY_DECIDED;
+  return error.status === 400 && error.message === MSG_EVENT_CLOSED;
+}
+
+/** The exam of the removal no longer exists (404 "Exame não encontrado"). */
+export function isExamNotFound(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.message === MSG_EXAM_NOT_FOUND;
+}
+
+export interface RemoveAttendanceVariables {
+  eventId: string;
+  studentId: string;
+}
+
+/** The exam leaves the cached list of the event, and its cached sheet is forgotten. */
+function forgetRemovedExam(
+  queryClient: QueryClient,
+  { eventId, studentId }: RemoveAttendanceVariables,
+) {
+  queryClient.setQueryData<ExamView[]>(queryKeys.eventExams(eventId), (current) =>
+    current?.filter((exam) => exam.student_id !== studentId),
+  );
+  queryClient.removeQueries({ queryKey: queryKeys.examSheet(eventId, studentId), exact: true });
+}
+
+/** The event's exams and the students reload. */
+function reloadAfterRemoval(
+  queryClient: QueryClient,
+  { eventId, studentId }: RemoveAttendanceVariables,
+) {
+  void queryClient.invalidateQueries({ queryKey: queryKeys.eventExams(eventId) });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.allStudents });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.student(studentId) });
+}
+
+/**
+ * A refusal of the removal that says the situation changed (`isRemovalOutdated`): the event's
+ * exams, the events and the students reload, so the screen catches up with the API; an exam that
+ * no longer exists is forgotten too. Nothing for the other errors.
+ */
+function catchUpAfterOutdatedRemoval(
+  queryClient: QueryClient,
+  error: unknown,
+  variables: RemoveAttendanceVariables,
+) {
+  if (!isRemovalOutdated(error)) return;
+  if (isExamNotFound(error)) forgetRemovedExam(queryClient, variables);
+  reloadAfterRemoval(queryClient, variables);
+  // Exact: `['events']` is also the prefix of the event exams and the exam sheets.
+  void queryClient.invalidateQueries({ queryKey: queryKeys.events, exact: true });
+}
+
+/**
+ * The same catching up as a refusal of `useRemoveAttendance`, for a confirmation whose read of
+ * the sheet already showed the change (`MarkCount` `outdated`, #199): no `DELETE` goes, and the
+ * lists reload all the same.
+ */
+export function useRemovalOutdated(): (
+  error: unknown,
+  variables: RemoveAttendanceVariables,
+) => void {
+  const queryClient = useQueryClient();
+  return (error, variables) => {
+    catchUpAfterOutdatedRemoval(queryClient, error, variables);
+  };
+}
+
+/**
+ * `DELETE /events/{id}/exams/{student_id}` (RN020): removes an attendance confirmed by mistake.
+ * The exam leaves the cached list of the event at once and its cached sheet is forgotten, so the
+ * row goes back to how it was before the attendance; then the event's exams and the students
+ * reload (the student is free again, also in the other events, and the history lost the exam). A
+ * refusal that says the situation changed (`isRemovalOutdated`) reloads the event's exams, the
+ * events and the students, so the screen catches up with the API; one of an exam that no longer
+ * exists forgets it too.
+ */
+export function useRemoveAttendance() {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ eventId, studentId }: RemoveAttendanceVariables) =>
+      removeAttendance(api, eventId, studentId),
+    onSuccess: (_nothing, variables) => {
+      forgetRemovedExam(queryClient, variables);
+      reloadAfterRemoval(queryClient, variables);
+    },
+    onError: (error, variables) => {
+      catchUpAfterOutdatedRemoval(queryClient, error, variables);
     },
   });
 }

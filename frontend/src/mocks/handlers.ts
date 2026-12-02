@@ -6,7 +6,8 @@
  * (`list_student_exams`, `domain/history.py`: RN018) and the exam notices to the guardian
  * (`list_exam_notices`, `domain/notices.py`: RN019). The exam day (§ 6.3) gets the event
  * list and the attendance confirmation (`handlers/events.py`, `handlers/exams.py`,
- * `domain/exams.py`): RN005 and RN016. The exam screen (§ 6.4) gets the exam sheet with the
+ * `domain/exams.py`): RN005 and RN016, and the removal of an attendance confirmed by mistake
+ * (`remove_attendance`: RN020). The exam screen (§ 6.4) gets the exam sheet with the
  * RN007 summary (`get_exam_sheet`, `domain/scoring.py`), the marking of its items
  * (`mark_answer`, `unmark_answer`, `domain/answers.py`: RN006, RN010, RN016) and the
  * examiners (`handlers/users.py`), the settings (`handlers/settings.py`) and the
@@ -1203,6 +1204,30 @@ export function createHandlers({
       );
       if (!exam) return errorResponse(404, MSG_EXAM_NOT_FOUND);
       return HttpResponse.json(examSheet(db, event, exam));
+    }),
+
+    // RN020, in the order of the table in `backend/README.md` ("Remoção de presença"): an
+    // attendance confirmed by mistake is undone. The exam and its marks go away at once (the API
+    // deletes the marks in the background; nobody reads them after the exam is gone), and the
+    // student is free again: `exam_in_progress` comes from the exams, so it turns `null`.
+    http.delete(url('/events/:id/exams/:studentId'), ({ request, params }) => {
+      const claims = claimsFrom(request);
+      if (!claims) return unauthorized();
+      if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
+      const event = db.events.find((candidate) => candidate.id === params.id);
+      if (!event) return errorResponse(404, MSG_EVENT_NOT_FOUND);
+      const exam = db.exams.find(
+        (candidate) => candidate.event_id === event.id && candidate.student_id === params.studentId,
+      );
+      if (!exam) return errorResponse(404, MSG_EXAM_NOT_FOUND);
+      // Decided comes before closed, as in the marking.
+      if (exam.status !== 'IN_PROGRESS') return errorResponse(409, MSG_EXAM_DECIDED);
+      if (event.status !== 'OPEN') return badRequest(MSG_EVENT_CLOSED);
+      db.exams = db.exams.filter((candidate) => candidate !== exam);
+      db.answers = db.answers.filter((answer) => answer.exam_id !== exam.id);
+      const item = db.students.find((candidate) => candidate.student.id === exam.student_id);
+      if (item) item.examCount = Math.max(0, item.examCount - 1);
+      return new HttpResponse(null, { status: 204 });
     }),
 
     // RN006: mark (replacing any mark) and unmark, with the summary after the write (RN007).
