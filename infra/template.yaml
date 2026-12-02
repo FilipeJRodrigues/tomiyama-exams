@@ -1491,7 +1491,7 @@ Resources:
   # #199). GetItem: event, exam and student before the write (and again to
   # translate a failed condition). TransactWriteItems: conditional Delete of
   # the exam (same id, IN_PROGRESS) + conditional Update of the event
-  # (exam_count - 1, exam_removals + 1, open) + Put of the exam's pending
+  # (exam_count - 1, exam_removals + 1; open or closed since #210) + Put of the exam's pending
   # removal in Answers (only the reserved partition: dynamodb:LeadingKeys) +
   # conditional Update of the student (marker and its event removed,
   # exam_count - 1). The marks are deleted afterwards by the function below,

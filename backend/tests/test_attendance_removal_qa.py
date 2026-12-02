@@ -421,7 +421,7 @@ def test_rn020_new_exam_after_the_removal_is_decided_normally(students: list[Stu
 
 
 def test_rn020_missing_exam_in_a_closed_event_is_404(students: list[Student]) -> None:
-    """The exam is read before the event's status is checked: 404 comes before 400."""
+    """A missing exam is 404 in a closed event too (the closed event refuses nothing since #210)."""
     ana, bia = students
     _attend(ana)
     table(EVENTS_TABLE_ENV).update_item(

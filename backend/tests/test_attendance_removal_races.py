@@ -551,12 +551,16 @@ def test_rn020_closing_first_is_refused_and_the_removal_goes_through(
     assert _close()["statusCode"] == 200
 
 
-def test_rn020_closed_meanwhile_is_400_and_nothing_is_written(
+def test_rn020_closed_meanwhile_still_removes(
     students: list[Student], monkeypatch: pytest.MonkeyPatch, copy_invocations: CopyInvocations
 ) -> None:
-    """Old data: the event closes (by hand) between the route's reads and its write."""
+    """Old data: the event closes (by hand) between the route's reads and its write.
+
+    Until #210 this answered 400 "Evento encerrado"; since the decision of
+    2026-12-02 the removal is allowed in a closed event, so it goes through.
+    """
     ana = students[0]
-    _attend(ana)
+    exam = _attend(ana)
 
     def close_by_hand() -> None:
         table(EVENTS_TABLE_ENV).update_item(
@@ -570,13 +574,14 @@ def test_rn020_closed_meanwhile_is_400_and_nothing_is_written(
 
     response = _remove(ana)
 
-    assert response["statusCode"] == 400
-    assert response_json(response) == {"message": "Evento encerrado"}
-    assert _exam_item(ana)["status"] == "IN_PROGRESS"
-    assert int(_event_item()["exam_count"]) == 1
-    assert _student_item(ana)["exam_in_progress_event_id"] == EVENT.id
-    assert _pending() == []
-    assert copy_invocations.calls == []
+    assert response == {"statusCode": 204}
+    assert _exam_item(ana) is None
+    stored = _event_item()
+    assert stored["status"] == "CLOSED"
+    assert (int(stored["exam_count"]), int(stored["exam_removals"])) == (0, 1)
+    assert "exam_in_progress_event_id" not in _student_item(ana)
+    assert _pending() == [exam["id"]]
+    assert [call["Payload"] for call in copy_invocations.calls] == [{"exam_id": exam["id"]}]
 
 
 def test_rn020_student_changed_meanwhile_is_planned_again(

@@ -34,7 +34,19 @@ rules are kept by the writes themselves, not by an earlier read (#144):
   Both writes retry a few times when a transaction holds the event item
   (``TransactionConflictException``), and report "not written" if it
   persists, so the handler answers 409 instead of 500. ``save_event``
-  never writes ``CLOSED``.
+  never writes ``CLOSED`` from the routes.
+- **A closed event still takes the removal of an attendance** (RN020,
+  decision of 2026-12-02, #210). The removal moves both counters in a
+  closed event too, so after a reopening the closing still sees every
+  removal (``exam_removals``) and the delete sees ``exam_count`` back at
+  zero. Its transaction may then hold the item of a closed event, so every
+  edit that keeps the profile (``save_event``, which also reopens it,
+  ``close_event`` and ``save_closed_event``) retries the
+  ``TransactionConflictException`` the same way (``_update_retrying_held``)
+  and answers 409 "try again" if it persists, never 500. The change of
+  profile (``change_event_profile``) is not retried: it is only written to
+  an event without exams, and the route answers its 409 from the exams it
+  sees before the write.
 """
 
 import logging
@@ -206,20 +218,28 @@ def save_event(event: ExamEvent) -> None:
     also checks the exams in progress) or ``save_closed_event`` (still closed)
     instead (RN016, #198).
 
+    The counters are not written, so an attendance or a removal of an
+    attendance (RN020) in the same instant keeps its own change of them. A
+    transaction holding the event item (``TransactionConflictException``:
+    an attendance, a marking or, in an open or closed event since #210, a
+    removal of an attendance) is retried like the closing
+    (``_update_retrying_held``); if it persists, nothing is written and the
+    answer is 409 "try again", never 500.
+
     Raises:
         NotFoundError: If the event was deleted meanwhile.
+        ConflictError: If a transaction kept holding the event item after
+            every attempt ("Outra alteração está em andamento. Tente de novo.").
         ServiceUnavailableError: If the write kept throttling (503).
     """
-    fields = {key: value for key, value in event.to_dict().items() if key != _PROFILE_ID}
-    try:
-        table(EVENTS_TABLE_ENV).update_item(
-            **replace_fields(fields), ConditionExpression="attribute_exists(id)"
-        )
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
-            raise_if_throttled(exc, "UpdateItem on Events")
-            raise
-        raise NotFoundError(MSG_EVENT_NOT_FOUND) from exc
+    refused = _update_retrying_held(
+        event.id, _rewrite_arguments(event), "attribute_exists(id)", "Event edit"
+    )
+    if refused is None:
+        return
+    if refused.response["Error"]["Code"] == "ConditionalCheckFailedException":
+        raise NotFoundError(MSG_EVENT_NOT_FOUND) from refused
+    raise ConflictError(MSG_EVENT_TRY_AGAIN) from refused
 
 
 @dataclass(frozen=True)
@@ -344,18 +364,65 @@ def _rewrite_arguments(event: ExamEvent) -> dict[str, Any]:
     return replace_fields(fields)
 
 
-def _guarded_rewrite(event_id: str, arguments: dict[str, Any], condition: str, label: str) -> bool:
-    """Run the conditional ``UpdateItem`` of an edit on an existing event.
+def _update_retrying_held(
+    event_id: str, arguments: dict[str, Any], condition: str, label: str
+) -> ClientError | None:
+    """Run a conditional ``UpdateItem`` on the event, retrying while a transaction holds it.
 
     ``TransactionConflictException`` means a transaction holds the event item
     at this instant: an attendance (``exam_count``, RN005), a removal of an
-    attendance (``exam_count`` and ``exam_removals``, RN020) or a marking
-    (the open-event check, RN006). Botocore does not retry it, and it lasts as
-    long as that transaction, so the write is tried again, with the same
-    condition, up to ``_MAX_ATTEMPTS`` times in all, after short waits with
-    jitter (about 0.7 s at most, summed). If the item is still
-    held after every attempt, the write is reported as not written, like a
-    failed condition: the caller checks the event again and answers 409.
+    attendance (``exam_count`` and ``exam_removals``, RN020; in an open or a
+    closed event since #210) or a marking (the open-event check, RN006).
+    Botocore does not retry it, and it lasts as long as that transaction, so
+    the write is tried again, with the same condition, up to
+    ``_MAX_ATTEMPTS`` times in all, after short waits with jitter (about
+    0.7 s at most, summed).
+
+    Args:
+        event_id: The event's id (``arguments`` already holds its ``Key``), for the log.
+        arguments: ``replace_fields`` arguments plus the names and values of
+            ``condition``.
+        condition: The whole ``ConditionExpression``.
+        label: Name of the write, for the log.
+
+    Returns:
+        None if written; otherwise the last refusal: a
+        ``ConditionalCheckFailedException`` (the condition failed, not
+        retried) or a ``TransactionConflictException`` (still held after
+        every attempt).
+
+    Raises:
+        ServiceUnavailableError: If the write kept throttling (503).
+        ClientError: Any other DynamoDB error, unchanged.
+    """
+    refused: ClientError | None = None
+    for attempt in range(_MAX_ATTEMPTS):
+        try:
+            table(EVENTS_TABLE_ENV).update_item(**arguments, ConditionExpression=condition)
+            return None
+        except ClientError as exc:
+            code = exc.response["Error"]["Code"]
+            refused = exc
+            if code == "ConditionalCheckFailedException":
+                return exc
+            if code != _TRANSACTION_CONFLICT:
+                raise_if_throttled(exc, "UpdateItem on Events")
+                raise
+            logger.info(
+                "%s met a transaction on event %s; attempt %d", label, event_id, attempt + 1
+            )
+            if attempt + 1 < _MAX_ATTEMPTS:
+                time.sleep(_BACKOFF_SECONDS * 2**attempt * (1 + random.random()))
+    return refused
+
+
+def _guarded_rewrite(event_id: str, arguments: dict[str, Any], condition: str, label: str) -> bool:
+    """Run the conditional ``UpdateItem`` of an edit on an existing event.
+
+    A transaction holding the event item is retried by
+    ``_update_retrying_held``. If the item is still held after every
+    attempt, the write is reported as not written, like a failed condition:
+    the caller checks the event again and answers 409.
 
     Args:
         event_id: The event's id (``arguments`` already holds its ``Key``).
@@ -373,26 +440,11 @@ def _guarded_rewrite(event_id: str, arguments: dict[str, Any], condition: str, l
         ServiceUnavailableError: If the write or the re-read kept throttling (503).
         ClientError: Any other DynamoDB error, unchanged.
     """
-    refused: ClientError | None = None
-    for attempt in range(_MAX_ATTEMPTS):
-        try:
-            table(EVENTS_TABLE_ENV).update_item(
-                **arguments, ConditionExpression=f"attribute_exists(id) AND {condition}"
-            )
-            return True
-        except ClientError as exc:
-            code = exc.response["Error"]["Code"]
-            refused = exc
-            if code == "ConditionalCheckFailedException":
-                break
-            if code != _TRANSACTION_CONFLICT:
-                raise_if_throttled(exc, "UpdateItem on Events")
-                raise
-            logger.info(
-                "%s met a transaction on event %s; attempt %d", label, event_id, attempt + 1
-            )
-            if attempt + 1 < _MAX_ATTEMPTS:
-                time.sleep(_BACKOFF_SECONDS * 2**attempt * (1 + random.random()))
+    refused = _update_retrying_held(
+        event_id, arguments, f"attribute_exists(id) AND {condition}", label
+    )
+    if refused is None:
+        return True
     # Strongly consistent: it sees the deletion that made the condition fail.
     if get_item_or_busy(table(EVENTS_TABLE_ENV), {"id": event_id}, ConsistentRead=True):
         return False

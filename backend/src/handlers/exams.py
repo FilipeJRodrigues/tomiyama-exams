@@ -16,7 +16,8 @@
   updating the student's graduation on approval (RN008–RN010).
 - ``DELETE /events/{id}/exams/{student_id}``: remove an attendance confirmed
   by mistake (RN020): the exam in progress and its marks are deleted and the
-  student is free again, as before the attendance; 204.
+  student is free again, as before the attendance; 204. Allowed in an open
+  or a closed event (#210).
 
 The sheet's items are the target belt's items of one requirement profile
 (``domain.exams.sheet_profile_id``: the profile of the event), read only by
@@ -316,8 +317,10 @@ def decide_exam(event: Event, context: Any) -> Response:
 def remove_attendance(event: Event, context: Any) -> Response:
     """Remove an attendance confirmed by mistake (RN020, decision of 2026-11-30, #199).
 
-    Any examiner; only an exam in progress (409 "Exame já decidido") of an
-    open event (400 "Evento encerrado"), with or without marks. One
+    Any examiner; only an exam in progress (409 "Exame já decidido"), with
+    or without marks, in an open or a closed event (decision of 2026-12-02,
+    #210: no need to reopen the event; the attendance and the marking are
+    still refused in a closed event, RN016). One
     transaction deletes the exam, frees the student (the marker and its
     event, ``exam_count`` - 1) and adjusts the event (``exam_count`` - 1,
     ``exam_removals`` + 1), and records that the exam's marks are to be

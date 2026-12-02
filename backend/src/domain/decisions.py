@@ -3,7 +3,8 @@
 Only the user configured as sensei (``settings.sensei_user_id``) approves or
 fails an exam, whatever the score (RN008); the admin master only decides if he
 is the sensei. A closed event still accepts decisions on its exams in progress
-(RN008a). Once decided, neither the decision nor the answers change (RN010).
+(RN008a); since #210 their attendance may also be removed there instead
+(RN020). Once decided, neither the decision nor the answers change (RN010).
 
 Approving a belt exam moves the student to the target belt, with the event
 date as the belt date and no stripes; approving a stripe exam adds one stripe
