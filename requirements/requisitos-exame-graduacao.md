@@ -429,8 +429,9 @@ Login por e-mail/senha; "Cadastre-se" aberto (cria responsável).
   **Bloqueados**, nunca tem "Confirmar presença" e tem **"Abrir exame"** do exame do outro
   evento (sem link quando o evento não é achado), com o evento da tela aberto ou encerrado
   *(decisão do responsável, 2026-11-30)*.
-- **"Remover presença"** (RN020), ao lado de "Abrir exame", para o aluno presente cujo exame
-  neste evento está "Em andamento", com o evento aberto; nunca com o exame decidido, com o evento
+- **"Remover presença"** (RN020), junto de "Abrir exame" (na mesma célula ou no mesmo cartão,
+  ao lado ou embaixo, conforme a largura), para o aluno presente cujo exame neste evento está
+  "Em andamento", com o evento aberto; nunca com o exame decidido, com o evento
   encerrado nem para o aluno preso em outro evento. Abre uma confirmação que primeiro lê a ficha
   do exame para contar as marcações (enquanto lê, só "Cancelar") e pergunta *"Remover a presença
   de {aluno}? O exame será apagado. O aluno volta a poder ter a presença confirmada."*; com
@@ -438,7 +439,9 @@ Login por e-mail/senha; "Cadastre-se" aberto (cria responsável).
   apagados."*; se a leitura falhar, *"O exame e as marcações feitas serão apagados."*. A contagem
   é a da abertura e não muda com a janela aberta. O foco começa em "Cancelar". Se a situação
   mudou (exame decidido, evento encerrado, exame já removido), a janela mostra a mensagem da API
-  e só "Fechar", e as listas são recarregadas; as outras recusas deixam tentar de novo. Depois da
+  e só "Fechar", e as listas são recarregadas; quando a própria leitura da ficha já mostra a
+  mudança (exame decidido, ou 404), a janela vai direto a esse estado, sem enviar a remoção. As
+  outras recusas deixam tentar de novo. Depois da
   remoção, o aviso *"Presença de {aluno} removida."*, e a linha volta a como era antes da
   presença (em geral, "Confirmar presença") *(decisão do responsável, 2026-11-30)*.
 - Estados: sem evento aberto ("Criar evento"), sem alunos, carregando, erro com "Tentar de

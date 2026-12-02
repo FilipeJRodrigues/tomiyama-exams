@@ -366,25 +366,25 @@ function RowAction({ event, entry, ...handlers }: RowActionProps) {
     return <ConfirmButton event={event} student={student} {...handlers} />;
   }
   if (action === 'open') {
-    const link = (
-      <OpenExamLink
-        to={examPath(event.id, student.id)}
-        label={`Abrir exame de ${student.full_name}`}
-        studentId={student.id}
-        takeFocus={() => handlers.takeFocus(student.id)}
-      />
-    );
-    if (!canRemoveAttendance(entry, event)) return link;
-    // Side by side; on a narrow card or column the second one wraps to the next line (§ 6.7).
+    // Together; on a narrow card or column the second one wraps to the next line (§ 6.7). The
+    // same group with or without "Remover presença": the link stays mounted, and keeps the focus,
+    // when a reload takes the button away (exam decided, event closed) or brings it.
     return (
       <Group gap="xs" wrap="wrap">
-        {link}
-        <RemoveButton
-          student={student}
-          onClick={() => {
-            handlers.onRemove(entry);
-          }}
+        <OpenExamLink
+          to={examPath(event.id, student.id)}
+          label={`Abrir exame de ${student.full_name}`}
+          studentId={student.id}
+          takeFocus={() => handlers.takeFocus(student.id)}
         />
+        {canRemoveAttendance(entry, event) && (
+          <RemoveButton
+            student={student}
+            onClick={() => {
+              handlers.onRemove(entry);
+            }}
+          />
+        )}
       </Group>
     );
   }
@@ -524,6 +524,18 @@ interface RemovalState {
 }
 
 /**
+ * Where the closed removal dialog put the focus back, followed while the lists still reload
+ * (#199): that row may be the stale one, and lose the action that has the focus.
+ */
+interface RemovalFocus {
+  studentId: string;
+  /** The row actions that may take the focus, in order (then the title). */
+  kinds: readonly RowActionKind[];
+  /** The element that has it. */
+  element: Element;
+}
+
+/**
  * The list of one event (§ 6.3): active students with the eligibility on the event date
  * (RN015) and the exams already confirmed. Keyed by event, so search, filter and notices
  * start over when the event changes.
@@ -573,6 +585,8 @@ function EventRoster({
   // the reload of the refusal is over, the reloaded row brings the link or another
   // confirmation starts.
   const refusedFocus = useRef<RefusedFocus | null>(null);
+  // Where the removal dialog put the focus back (see `removalClosed`).
+  const removalFocus = useRef<RemovalFocus | null>(null);
 
   // Runs after the children's effects: the link had its chance; it does not wait for a
   // row hidden by the search or the filter.
@@ -595,21 +609,49 @@ function EventRoster({
     if (refused.button?.isConnected !== true) focusIfLost(titleRef.current);
   });
 
+  /** The row actions of these kinds that are on the screen, in order, then the title. */
+  const focusTargets = (studentId: string, kinds: readonly RowActionKind[]) => [
+    ...kinds.map((kind) => rowActionElement(kind, studentId)),
+    titleRef.current,
+  ];
+
+  // The removal dialog closed while the lists were still being read (a refusal that says the
+  // situation changed, or the 204, reloads them; "Fechar" may come first, #199): the focus went
+  // back to the row as the screen still showed it. When a reload takes away the action that has
+  // it ("Remover presença" of an exam now decided, or of an event now closed), it goes to what
+  // the row has now, else to the title, never to the page (§ 6.7). A focus the examiner moved
+  // elsewhere stays, and ends the follow-up; so does the end of the reload.
+  useEffect(() => {
+    const pending = removalFocus.current;
+    if (pending === null) return;
+    if (!pending.element.isConnected) {
+      if (!focusIfLost(focusTargets(pending.studentId, pending.kinds))) {
+        removalFocus.current = null;
+        return;
+      }
+      pending.element = document.activeElement ?? pending.element;
+    }
+    if (!reloading) removalFocus.current = null;
+  });
+
   /**
    * The removal dialog is gone (§ 6.7). After the 204, the focus goes to the row's "Confirmar
    * presença" (the row is back to how it was before the attendance), else to the title. After
    * "Cancelar" or "Fechar", back to the row's "Remover presença"; if a refusal changed the row,
-   * to what it has now ("Confirmar presença" or "Abrir exame"), else to the title.
+   * to what it has now ("Confirmar presença" or "Abrir exame"), else to the title. Followed until
+   * the lists are reloaded (the effect above).
    */
   const removalClosed = () => {
     const closing = removal;
     setRemoval(null);
     if (closing === null) return;
-    const id = closing.target.studentId;
+    const studentId = closing.target.studentId;
     const kinds: RowActionKind[] = closing.removed ? ['confirm'] : ['remove', 'confirm', 'open'];
-    focusIfLost([...kinds.map((kind) => rowActionElement(kind, id)), titleRef.current], {
+    const moved = focusIfLost(focusTargets(studentId, kinds), {
       leaving: [removalDialogRef.current],
     });
+    const element = document.activeElement;
+    removalFocus.current = moved && element !== null ? { studentId, kinds, element } : null;
   };
 
   // Rendered with every state of the list: it outlives a reload that empties the list.
@@ -708,6 +750,7 @@ function EventRoster({
       setSuccess(null);
       pendingFocus.current = null;
       refusedFocus.current = null;
+      removalFocus.current = null;
       lastStarted.current = student.id;
     },
     onConfirmed: (student, exam, button) => {
@@ -744,9 +787,10 @@ function EventRoster({
       return focusIsLost();
     },
     onRemove: (entry) => {
-      // The notices were about an earlier action.
+      // The notices were about an earlier action, and the focus is the new dialog's.
       setFailure(null);
       setSuccess(null);
+      removalFocus.current = null;
       setRemoval({
         target: {
           eventId: event.id,

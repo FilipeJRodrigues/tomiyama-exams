@@ -7,9 +7,9 @@
  *   "Confirmar presença" over the stale reloads.
  * - A double click on the "Remover presença" of the dialog sends one `DELETE`.
  * - The network drops on the `DELETE`: the message, and "Remover presença" for a new try.
- * - The exam was removed by someone else before the opening: the sheet read gets 404, the
- *   question goes without the number, and the `DELETE` gets 404 "Exame não encontrado" (only
- *   "Fechar"; the row back to "Confirmar presença").
+ * - The exam was removed by someone else before the opening: the sheet read gets 404 "Exame não
+ *   encontrado", and the dialog goes straight to it, with no question and no `DELETE` (only
+ *   "Fechar"; the row back to "Confirmar presença"; decision of the master, #199).
  * - That 404 with the "Presentes" filter: the row leaves at once, and the focus goes to the title.
  */
 import { focusManager, type QueryClient } from '@tanstack/react-query';
@@ -157,7 +157,14 @@ describe('exam day, "Remover presença": qa (§ 6.3, RN020, #199)', () => {
     expect(screen.getByRole('status')).toHaveTextContent(NOTICE);
   });
 
-  it('rn020 removed elsewhere before the opening: the sheet 404 gives the question without the number, and the DELETE 404 only "Fechar"', async () => {
+  it('rn020 removed elsewhere before the opening: the sheet 404 goes straight to "Exame não encontrado" and only "Fechar", with no DELETE', async () => {
+    let deletes = 0;
+    server.use(
+      http.delete(HELENA_URL, () => {
+        deletes += 1;
+        return undefined;
+      }),
+    );
     const rendered = await openExamDay();
     // Another examiner removed it; this screen still shows Helena present.
     db.exams = db.exams.filter((exam) => exam.id !== HELENA_EXAM);
@@ -165,12 +172,10 @@ describe('exam day, "Remover presença": qa (§ 6.3, RN020, #199)', () => {
       within(rowOf('Helena Prado')).getByRole('button', { name: REMOVE_HELENA }),
     );
     const dialog = await screen.findByRole('dialog', { name: TITLE });
-    const confirm = await within(dialog).findByRole('button', { name: TITLE });
-    expect(within(dialog).getByText(QUESTION_UNREAD)).toBeVisible();
-    expect(within(dialog).queryByRole('alert')).toBeNull();
-
-    await rendered.user.click(confirm);
     const alert = await within(dialog).findByRole('alert');
+    // Decision of the master (#199): the sheet already says it; no question to answer.
+    expect(dialog).not.toHaveTextContent(QUESTION_UNREAD);
+    expect(deletes).toBe(0);
     expect(alert).toHaveTextContent(FAILURE);
     expect(alert).toHaveTextContent('Exame não encontrado');
     expect(within(dialog).queryByRole('button', { name: TITLE })).toBeNull();
@@ -188,6 +193,7 @@ describe('exam day, "Remover presença": qa (§ 6.3, RN020, #199)', () => {
       expect(confirmAttendance).toHaveFocus();
     });
     expect(screen.queryByText(NOTICE)).toBeNull();
+    expect(deletes).toBe(0);
   });
 
   it('rn020 the 404 "Exame não encontrado" with the "Presentes" filter: the row leaves, and the focus goes to the title', async () => {

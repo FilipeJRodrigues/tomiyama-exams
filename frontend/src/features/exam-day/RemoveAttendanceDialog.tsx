@@ -7,6 +7,7 @@ import {
   isExamNotFound,
   isRemovalOutdated,
   useExamMarkCount,
+  useRemovalOutdated,
   useRemoveAttendance,
 } from '../../api/queries';
 import { useSendLock } from '../../lib/sendLock';
@@ -53,14 +54,21 @@ interface ContentProps {
   onCancel: () => void;
   /** `readExamId`: the exam the sheet brought at the opening; `null` when that read failed. */
   onConfirm: (readExamId: string | null) => void;
+  /**
+   * The read of the sheet at the opening already showed the change (`MarkCount` `outdated`):
+   * called once, with the refusal the `DELETE` would get. No `DELETE` goes.
+   */
+  onOutdatedRead: (refusal: ApiError) => void;
 }
 
 /**
  * The question and the buttons. Waits for the sheet with no way to confirm meanwhile; the count
  * of marks is that of the opening. A refusal that says the situation changed (decided, closed,
  * removed elsewhere) shows the API's message and only "Fechar"; the others leave "Remover
- * presença" for a new try. The first button is the same element in every state ("Cancelar", then
- * "Fechar"): it has the focus at the opening (a destructive action), and takes the one the
+ * presença" for a new try. A sheet that already shows the change (the exam decided, or a 404)
+ * goes straight to that refusal, with no question and no "Remover presença" (#199). The first
+ * button is the same element in every state ("Cancelar", then "Fechar"): it has the focus at the
+ * opening (a destructive action), keeps it when the sheet shows the change, and takes the one the
  * removed "Remover presença" had.
  */
 function RemoveAttendanceContent({
@@ -70,13 +78,26 @@ function RemoveAttendanceContent({
   error,
   onCancel,
   onConfirm,
+  onOutdatedRead,
 }: ContentProps) {
   const marks = useExamMarkCount(target.eventId, target.studentId);
   const loading = marks.state === 'loading';
-  const outdated = isRemovalOutdated(error);
-  const hasError = error !== null && error !== undefined;
+  // The same object at every render once counted: the effect below sees it once.
+  const outdatedRead = marks.state === 'outdated' ? marks.error : null;
+  // The refusal on the screen: the one the sheet showed at the opening, or the `DELETE`'s.
+  const shownError: unknown = outdatedRead ?? error;
+  const outdated = isRemovalOutdated(shownError);
+  const hasError = shownError !== null && shownError !== undefined;
   const firstButton = useRef<HTMLButtonElement>(null);
   const confirmButton = useRef<HTMLButtonElement>(null);
+  const outdatedReported = useRef(false);
+
+  // The lists catch up with the API once per opening, as after a refusal of the `DELETE`.
+  useEffect(() => {
+    if (outdatedRead === null || outdatedReported.current) return;
+    outdatedReported.current = true;
+    onOutdatedRead(outdatedRead);
+  }, [outdatedRead, onOutdatedRead]);
 
   // A focus lost in the dialog comes back to one of its buttons (§ 6.7): a real browser takes it
   // from "Remover presença" while it is busy (disabled), and an outdated refusal removes that
@@ -84,7 +105,7 @@ function RemoveAttendanceContent({
   useEffect(() => {
     if (!active || sending || !focusIsLost()) return;
     (outdated ? firstButton.current : (confirmButton.current ?? firstButton.current))?.focus();
-  }, [active, sending, outdated, error]);
+  }, [active, sending, outdated, shownError]);
 
   let body: ReactNode;
   if (loading) {
@@ -111,13 +132,13 @@ function RemoveAttendanceContent({
           role="alert"
           icon={<IconAlertCircle aria-hidden />}
           title={
-            error instanceof ApiError && error.status === 403
+            shownError instanceof ApiError && shownError.status === 403
               ? 'Sem permissão'
               : 'Não foi possível remover a presença'
           }
           style={{ overflowWrap: 'anywhere' }}
         >
-          {errorMessage(error)}
+          {errorMessage(shownError)}
         </Alert>
       )}
       <Group justify="flex-end" gap="sm">
@@ -154,7 +175,9 @@ function RemoveAttendanceContent({
  * Confirmation of "Remover presença" (§ 6.3, RN020, #199): `DELETE /events/{id}/exams/{student_id}`
  * undoes an attendance confirmed by mistake, without approving or failing the student. The
  * question counts the marks that go with the exam, read from the sheet once per opening
- * (`useExamMarkCount`). The API decides; its message stays in the dialog. One request at a time
+ * (`useExamMarkCount`). The API decides; its message stays in the dialog. A sheet that already
+ * shows the exam decided, or a read that gets a 404, says so as the API's refusal would, and the
+ * lists reload as after one (`useRemovalOutdated`), with no `DELETE`. One request at a time
  * (`useSendLock`, also while the dialog fades out after the removal, #88); `Esc`, the X and
  * "Cancelar" wait for the answer.
  */
@@ -169,6 +192,7 @@ export function RemoveAttendanceDialog({
   onClosed,
 }: Props) {
   const remove = useRemoveAttendance();
+  const catchUp = useRemovalOutdated();
   const lock = useSendLock();
   const sending = remove.isPending;
 
@@ -224,6 +248,13 @@ export function RemoveAttendanceDialog({
     );
   };
 
+  /** The sheet already showed the change: as a refusal of the `DELETE`, with none sent. */
+  const outdatedRead = (refusal: ApiError) => {
+    if (!shown) return;
+    if (isExamNotFound(refusal)) onExamsGone(shown.examIds);
+    catchUp(refusal, { eventId: shown.eventId, studentId: shown.studentId });
+  };
+
   const closed = () => {
     lock.closed();
     onClosed();
@@ -252,6 +283,7 @@ export function RemoveAttendanceDialog({
           error={error}
           onCancel={requestClose}
           onConfirm={confirm}
+          onOutdatedRead={outdatedRead}
         />
       )}
     </Modal>
