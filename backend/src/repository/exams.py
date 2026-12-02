@@ -3,9 +3,11 @@
 Keys: PK ``event_id``, SK ``student_id`` (one exam per event and student);
 GSI ``by_student`` (PK ``student_id``, SK ``event_id``) for a student's history.
 
-Three transactions write here: the attendance (``create_exam``, RN005), the
-sensei's decision (``decide_exam``, RN008–RN010) and the removal of the
-attendance (``remove_exam``, RN020, #199). Together they keep at most one
+Four transactions write here: the attendance (``create_exam``, RN005), the
+sensei's decision (``decide_exam``, RN008–RN010), the removal of the
+attendance (``remove_exam``, RN020, #199) and the closing of the event that
+removes the attendances still in progress (``close_event_removing``, RN016,
+RN020, #211). Together they keep at most one
 exam in progress per student through the ``exam_in_progress_id`` marker on
 the student (RN005), written and removed with ``exam_in_progress_event_id``
 (the exam's event, since #198).
@@ -21,7 +23,7 @@ attendance or the decision (#78).
 import logging
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date
 from typing import Any
 
@@ -44,7 +46,8 @@ from domain.errors import (
     ServiceUnavailableError,
     ValidationError,
 )
-from domain.events import EventStatus, ExamEvent
+from domain.event_closing import MSG_EVENT_ALREADY_CLOSED, MSG_IN_PROGRESS_LIST_CHANGED
+from domain.events import MSG_EVENT_TRY_AGAIN, EventStatus, ExamEvent
 from domain.exams import (
     MSG_ALREADY_CONFIRMED,
     MSG_EVENT_CLOSED,
@@ -67,6 +70,7 @@ from domain.settings import SETTINGS_ID
 from domain.students import Student
 from repository import answers as answer_repo
 from repository import events as event_repo
+from repository.events import ExamCounters
 from repository.students import in_progress_marker
 from repository.tables import (
     EVENTS_TABLE_ENV,
@@ -78,6 +82,7 @@ from repository.tables import (
     SETTINGS_TABLE_ENV,
     STUDENTS_TABLE_ENV,
     THROTTLING_ERRORS,
+    batch_get,
     get_item_or_busy,
     paginate,
     raise_if_throttled,
@@ -717,15 +722,14 @@ def _student_removal_item(exam: Exam, stored: dict[str, Any] | None) -> dict[str
     }
 
 
-def _removal_items(
-    exam: Exam,
-    removed_by: str,
-    removed_at: str,
-    discount_event: bool,
-    student: dict[str, Any] | None,
-) -> list[dict[str, Any]]:
-    """Return the items of the removal transaction, in ``_REMOVE_EXAM`` order."""
-    delete_exam = {
+def _delete_in_progress_item(exam: Exam) -> dict[str, Any]:
+    """The exam's ``Delete`` in a removal: only if it is still this exam (``id``) and in progress.
+
+    A decided exam is never deleted (RN010), and of two simultaneous removals
+    only one passes. Shared by the removal of one attendance (``remove_exam``)
+    and the closing that removes several (``close_event_removing``).
+    """
+    return {
         "Delete": {
             "TableName": table(EXAMS_TABLE_ENV).name,
             "Key": {"event_id": exam.event_id, "student_id": exam.student_id},
@@ -737,8 +741,18 @@ def _removal_items(
             },
         }
     }
+
+
+def _removal_items(
+    exam: Exam,
+    removed_by: str,
+    removed_at: str,
+    discount_event: bool,
+    student: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Return the items of the removal transaction, in ``_REMOVE_EXAM`` order."""
     items = [
-        delete_exam,
+        _delete_in_progress_item(exam),
         _event_removal_item(exam, discount_event),
         answer_repo.pending_removal_put(exam, removed_by, removed_at),
     ]
@@ -866,5 +880,179 @@ def remove_exam(exam: Exam, removed_by: str, removed_at: str) -> None:
                 raise
             if attempt + 1 < _MAX_ATTEMPTS:
                 logger.info("Removal transaction retry %d after %s", attempt + 1, reasons)
+                time.sleep(_BACKOFF_SECONDS * 2**attempt * (1 + random.random()))
+    raise last_error
+
+
+# --- Closing the event removing the attendances in progress (RN016, RN020; #211) ----------
+
+# Role of each item of the closing transaction (``_closing_items``): the
+# CancellationReasons follow the items, and the student's update is left out
+# when there is nothing to change, so each item carries its role.
+_CLOSING_EVENT, _CLOSING_DELETE, _CLOSING_PENDING, _CLOSING_STUDENT = range(4)
+
+
+def _read_students(exams: Sequence[Exam]) -> dict[str, dict[str, Any]]:
+    """The stored students of ``exams`` by id (one strongly consistent ``BatchGetItem``).
+
+    Strongly consistent because each student's update in the transaction is
+    planned from it (``_student_removal_item``), as the removal of one
+    attendance reads its student (#78). A missing student is left out.
+
+    Raises:
+        ServiceUnavailableError: If the table kept throttling or keys stayed
+            unprocessed (503).
+    """
+    keys = [{"id": student_id} for student_id in sorted({exam.student_id for exam in exams})]
+    items = batch_get(table(STUDENTS_TABLE_ENV), keys, consistent=True)
+    return {item["id"]: item for item in items}
+
+
+def _closing_items(
+    event: ExamEvent,
+    counters: ExamCounters,
+    exams: Sequence[Exam],
+    removed_by: str,
+    removed_at: str,
+    students: dict[str, dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """Return the items of the closing transaction and the role of each, in item order."""
+    items = [event_repo.closing_update_item(event, counters, len(exams), removed_at)]
+    roles = [_CLOSING_EVENT]
+    for exam in exams:
+        items += [
+            _delete_in_progress_item(exam),
+            answer_repo.pending_removal_put(exam, removed_by, removed_at),
+        ]
+        roles += [_CLOSING_DELETE, _CLOSING_PENDING]
+        student_item = _student_removal_item(exam, students.get(exam.student_id))
+        if student_item is not None:
+            items.append(student_item)
+            roles.append(_CLOSING_STUDENT)
+    return items, roles
+
+
+def _transact_closing(items: list[dict[str, Any]]) -> None:
+    table(EXAMS_TABLE_ENV).meta.client.transact_write_items(TransactItems=items)
+
+
+def _refused_closing(event_id: str, exc: ClientError) -> bool:
+    """Tell why the event's condition failed, from a strongly consistent re-read.
+
+    Returns:
+        False when the event is still there and open: its counters changed
+        (an attendance or a removal after the read); the caller checks the
+        exams in progress again.
+
+    Raises:
+        NotFoundError: If the event was deleted meanwhile.
+        ConflictError: If it was closed meanwhile ("O evento já está encerrado.").
+        ServiceUnavailableError: If the re-read kept throttling (503).
+    """
+    stored = get_item_or_busy(table(EVENTS_TABLE_ENV), {"id": event_id}, ConsistentRead=True)
+    if not stored:
+        raise NotFoundError(MSG_EVENT_NOT_FOUND) from exc
+    if stored.get("status") != EventStatus.OPEN.value:
+        raise ConflictError(MSG_EVENT_ALREADY_CLOSED) from exc
+    logger.info("Closing of event %s refused: its exam counters changed", event_id)
+    return False
+
+
+def close_event_removing(
+    event: ExamEvent,
+    counters: ExamCounters,
+    exams: Sequence[Exam],
+    removed_by: str,
+    removed_at: str,
+) -> bool:
+    """Close the event and remove the attendances of ``exams``, all or nothing (RN016, RN020).
+
+    One ``TransactWriteItems`` of at most 100 items, each item once:
+
+    1. ``Update`` of the event (``event_repo.closing_update_item``):
+       ``CLOSED``, ``exam_count`` - N and ``exam_removals`` + N, only if it
+       is still open with the counters read with it;
+    2. per exam, ``Delete`` of the exam, only if it is still this exam and in
+       progress (``_delete_in_progress_item``, as in ``remove_exam``);
+    3. per exam, ``Put`` of its pending removal in ``Answers``
+       (``answer_repo.pending_removal_put``): its marks go in the background;
+    4. per exam, ``Update`` of the student (``_student_removal_item``): the
+       marker and its event leave only if they are this exam's, and
+       ``exam_count`` - 1 only above zero; left out when there is nothing to
+       change.
+
+    So the event is never closed with an exam in progress, and no exam is
+    deleted while the event stays open. With ``exams`` empty, only the
+    event's update (the closing guarded as in #198).
+
+    The students are read (strongly consistent) before the first attempt,
+    and again when a student's condition failed (he changed after the read):
+    the transaction is then planned again. ``TransactionConflict`` (e.g. a
+    marking holding the event item) and throttling inside the transaction
+    are retried with a short backoff, up to ``_MAX_ATTEMPTS`` in all;
+    throttling of the whole request is a 503 at once. Nothing is written in
+    any refusal.
+
+    Args:
+        event: The event as read (open).
+        counters: Its counters, read with it before the exams.
+        exams: The exams in progress to delete (``domain.event_closing.exams_to_remove``),
+            at most ``MAX_REMOVALS_ON_CLOSE``.
+        removed_by: ``sub`` of the examiner, kept in each pending removal.
+        removed_at: Current UTC timestamp: the event's ``updated_at`` and each
+            pending removal's ``removed_at``.
+
+    Returns:
+        True if written; False if only the event's counters changed after the
+        read (the caller checks the exams in progress again).
+
+    Raises:
+        NotFoundError: If the event was deleted meanwhile.
+        ConflictError: If the event was closed meanwhile ("O evento já está
+            encerrado."), an exam was decided, removed or replaced meanwhile
+            ("A lista de alunos com exame em andamento mudou…"), or the
+            transaction kept conflicting after every attempt ("Outra
+            alteração está em andamento. Tente de novo.").
+        ServiceUnavailableError: If a read, the transaction or the re-read
+            kept throttling (503).
+    """
+    students = _read_students(exams)
+    last_error: DomainError = ConflictError(MSG_EVENT_TRY_AGAIN)
+    for attempt in range(_MAX_ATTEMPTS):
+        items, roles = _closing_items(event, counters, exams, removed_by, removed_at, students)
+        try:
+            _transact_closing(items)
+            return True
+        except ClientError as exc:
+            code = exc.response["Error"]["Code"]
+            if code in THROTTLING_ERRORS:
+                logger.warning("Closing transaction throttled after botocore retries: %s", code)
+                raise ServiceUnavailableError(MSG_SERVICE_BUSY) from exc
+            if code != _CANCELLED:
+                raise
+            reasons = [reason.get("Code") for reason in exc.response.get("CancellationReasons", [])]
+            failed = {
+                role
+                for role, reason in zip(roles, reasons, strict=False)
+                if reason == _CONDITION_FAILED
+            }
+            if _CLOSING_EVENT in failed:
+                return _refused_closing(event.id, exc)
+            if _CLOSING_DELETE in failed:
+                # Decided, removed or replaced after the exams were read.
+                raise ConflictError(MSG_IN_PROGRESS_LIST_CHANGED) from exc
+            if _CLOSING_STUDENT in failed:
+                # A student changed after the read: plan again from a new read.
+                students = _read_students(exams)
+                last_error = ConflictError(MSG_EVENT_TRY_AGAIN)
+                continue
+            if _THROTTLED_REASONS.intersection(reasons):
+                last_error = ServiceUnavailableError(MSG_SERVICE_BUSY)
+            elif _CONFLICT in reasons:
+                last_error = ConflictError(MSG_EVENT_TRY_AGAIN)
+            else:
+                raise
+            if attempt + 1 < _MAX_ATTEMPTS:
+                logger.info("Closing transaction retry %d after %s", attempt + 1, reasons)
                 time.sleep(_BACKOFF_SECONDS * 2**attempt * (1 + random.random()))
     raise last_error

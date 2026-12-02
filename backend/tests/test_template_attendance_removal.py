@@ -5,8 +5,11 @@ function with no route, invoked asynchronously. Least privilege: only the
 route deletes exams and writes the student and the event's counters, and in
 ``Answers`` it only writes the pending removals (``dynamodb:LeadingKeys``);
 only the background function deletes answers and subtracts ``answer_count``.
-No table, no GSI, the same ``DevCapacity``. The boundary of #179 is checked
-for every function by ``test_cd_function_boundary.py``.
+Since #211 the closing that removes the attendances in progress
+(``POST /events/{id}/close``) does the same removals and also starts the
+cleanup; its template is in ``test_template_event_close.py``. No table, no
+GSI, the same ``DevCapacity``. The boundary of #179 is checked for every
+function by ``test_cd_function_boundary.py``.
 """
 
 from pathlib import Path
@@ -21,6 +24,10 @@ from repository.answers import CLEANUP_FUNCTION_ENV, REMOVALS_PARTITION
 TEMPLATE = Path(__file__).resolve().parents[2] / "infra" / "template.yaml"
 ROUTE = "RemoveAttendanceFunction"
 WORKER = "RemovedExamCleanupFunction"
+# Every function that starts the cleanup: the removal of one attendance and
+# the closing that removes the attendances in progress (#211,
+# test_template_event_close.py).
+STARTERS = frozenset({ROUTE, "CloseEventWithRemovalsFunction"})
 # The biggest exam: the Marrom belt has 139 items (Apêndice A).
 MOST_MARKS = 139
 
@@ -101,7 +108,7 @@ def test_rn020_cleanup_function_runs_in_the_background(template: dict[str, Any])
     properties = _functions(template)[WORKER]
 
     assert properties["Handler"] == "handlers.exam_removal_cleanup.handler"
-    assert "Events" not in properties  # no route: only the removal route invokes it
+    assert "Events" not in properties  # no route: only the STARTERS invoke it
     assert properties["Timeout"] == 900
     assert properties["EventInvokeConfig"] == {
         "MaximumRetryAttempts": 2,
@@ -155,6 +162,7 @@ def test_rn020_cleanup_pace_fits_the_dev_capacity_and_one_run(template: dict[str
 
 
 def test_rn020_only_the_removal_route_starts_the_cleanup(template: dict[str, Any]) -> None:
+    """The removal route and, since #211, the closing that removes attendances; no other."""
     worker_arn = _arn(WORKER)
     for name, properties in _functions(template).items():
         variables = properties.get("Environment", {}).get("Variables", {})
@@ -175,8 +183,9 @@ def test_rn020_only_the_removal_route_starts_the_cleanup(template: dict[str, Any
                 else [statement["Resource"]]
             )
         ]
-        if name == ROUTE:
-            assert invoked == [worker_arn]
+        if name in STARTERS:
+            assert invoked == [worker_arn], name
+            assert variables[CLEANUP_FUNCTION_ENV] == {"Ref": WORKER}, name
         else:
             assert worker_arn not in invoked, name
             assert CLEANUP_FUNCTION_ENV not in variables, name

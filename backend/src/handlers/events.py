@@ -9,6 +9,9 @@
   ``exam_date`` is immutable; ``profile_id`` changes only while the event has
   no exams.
 - ``DELETE /events/{id}``: remove an event without exams.
+- ``POST /events/{id}/close``: close an open event removing, in the same
+  transaction, the attendances of its exams in progress, listed exactly in
+  the body (RN016, RN020; decision of 2026-12-02, #211).
 
 The event chooses the requirement profile of its exam sheets (#144, decision
 of 2026-11-12): the profile must exist (404) and be ``READY`` (409).
@@ -26,10 +29,12 @@ import logging
 from typing import Any
 
 from domain import dates
+from domain import event_closing as closing_rules
 from domain import events as event_rules
 from domain import exams as exam_rules
 from domain import requirement_profiles as profile_rules
 from domain.errors import ConflictError, NotFoundError
+from domain.event_closing import AttendanceToRemove
 from domain.events import (
     MSG_EVENT_HAS_EXAMS,
     MSG_EVENT_NOT_FOUND,
@@ -37,6 +42,7 @@ from domain.events import (
     MSG_EVENT_TRY_AGAIN,
     ExamEvent,
 )
+from domain.exams import Exam
 from handlers.http import (
     Event,
     Response,
@@ -48,9 +54,11 @@ from handlers.http import (
     path_param,
     require_examiner,
 )
+from repository import answers as answer_repo
 from repository import events as event_repo
 from repository import exams as exam_repo
 from repository import requirement_profiles as profile_repo
+from repository.events import ExamCounters
 
 logger = logging.getLogger(__name__)
 
@@ -221,3 +229,100 @@ def delete_event(event: Event, context: Any) -> Response:
     event_repo.delete_event(exam_event.id)
     logger.info("Event %s deleted by %s", exam_event.id, user.sub)
     return no_content()
+
+
+def _event_and_counters(event_id: str) -> tuple[ExamEvent, ExamCounters]:
+    """Read the event and its counters together (one strongly consistent ``GetItem``).
+
+    Raises:
+        NotFoundError: If the event does not exist.
+        ServiceUnavailableError: If the table kept throttling (503).
+    """
+    found = event_repo.get_event_with_counters(event_id)
+    if found is None:
+        raise NotFoundError(MSG_EVENT_NOT_FOUND)
+    return found
+
+
+def _exams_to_remove(event_id: str, requested: list[AttendanceToRemove]) -> list[Exam]:
+    """Read the event's exams (strongly consistent) and compare them with the request.
+
+    Raises:
+        ConflictError: If the exams in progress are not exactly the requested ones.
+        ServiceUnavailableError: If the exams table kept throttling (503).
+    """
+    exams = exam_repo.list_by_event(event_id, consistent=True)
+    return closing_rules.exams_to_remove(exams, requested)
+
+
+def _check_once_more(event_id: str, requested: list[AttendanceToRemove]) -> None:
+    """Tell why the closing was refused after the event's counters changed (only once).
+
+    The event and the exams are read again, as at the start of the request:
+    the event deleted is the 404, closed meanwhile the 409 "já encerrado",
+    and a list of exams in progress that no longer matches the request the
+    409 "lista mudou". If it still matches (e.g. an attendance and its
+    removal both landed in between), nothing is written again: the answer is
+    409 "Outra alteração está em andamento. Tente de novo.", and repeating
+    the request closes the event.
+
+    Raises:
+        NotFoundError: If the event was deleted meanwhile.
+        ConflictError: Always.
+        ServiceUnavailableError: If a read kept throttling (503).
+    """
+    exam_event, _ = _event_and_counters(event_id)
+    closing_rules.ensure_open_to_close(exam_event)
+    _exams_to_remove(event_id, requested)
+    raise ConflictError(MSG_EVENT_TRY_AGAIN)
+
+
+@api_handler
+def close_with_removals(event: Event, context: Any) -> Response:
+    """Close an open event removing the attendances still in progress (RN016, RN020; #211).
+
+    Only on this explicit request (decision of 2026-12-02): the common
+    closing (``PUT /events/{id}``) still refuses an event with exams in
+    progress (#198). The body lists exactly the students whose exam is in
+    progress, each with that exam's id (``domain.event_closing``); every
+    attendance listed is removed as in RN020 (the exam and its marks deleted,
+    the student free again, the counters adjusted) and the event is closed,
+    in one transaction, all or nothing (``exam_repo.close_event_removing``).
+    Decided exams are not touched. The marks of the removed exams are then
+    deleted in the background, in one run (``answer_repo.start_cleanup_many``):
+    if it cannot be started, the answer is still 200 and the next cleanup run
+    finishes it.
+
+    Checks, in order: login (401), examiner (403), event id and event (404),
+    body (413, 400), event already closed (409), the list of exams in
+    progress (409), then the write (404, 409 or 503 under concurrency). The
+    event and its counters are read before the exams, as in the closing of
+    #198. Nothing is written and no cleanup is started in any refusal.
+
+    Returns:
+        200 with ``{"event": <the event, closed>, "removed_count": N}``.
+    """
+    user = current_user(event)
+    require_examiner(user)
+    event_id = path_param(event, "id", not_found=MSG_EVENT_NOT_FOUND)
+    exam_event, counters = _event_and_counters(event_id)
+    requested = closing_rules.parse_removals(json_body(event))
+    closing_rules.ensure_open_to_close(exam_event)
+    exams = _exams_to_remove(event_id, requested)
+    now_iso = dates.utc_now_iso()
+    written = exam_repo.close_event_removing(
+        exam_event, counters, exams, removed_by=user.sub, removed_at=now_iso
+    )
+    if not written:
+        _check_once_more(event_id, requested)
+    exam_ids = [exam.id for exam in exams]
+    logger.info(
+        "Event %s closed by %s removing %d attendances (exams %s deleted)",
+        event_id,
+        user.sub,
+        len(exams),
+        ", ".join(exam_ids) or "none",
+    )
+    answer_repo.start_cleanup_many(exam_ids)
+    closed = closing_rules.closed_event(exam_event, now_iso)
+    return json_response(200, {"event": closed.to_dict(), "removed_count": len(exams)})

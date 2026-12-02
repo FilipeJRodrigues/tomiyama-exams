@@ -289,7 +289,10 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
   encontrado"* (404) *(decisão do responsável, 2026-11-30)*. Um exame preso em andamento num
   evento encerrado é removido direto, sem reabrir o evento, que continua encerrado, com os mesmos
   efeitos e contadores; no evento encerrado, a presença e a marcação continuam bloqueadas
-  (*"Evento encerrado"*, 400, RN016) *(decisão do responsável, 2026-12-02)*.
+  (*"Evento encerrado"*, 400, RN016) *(decisão do responsável, 2026-12-02)*. A remoção
+  também é feita em lote, no **encerramento com remoção das presenças pendentes** (RN016):
+  cada presença listada é removida com o mesmo efeito, aluno por aluno, e o evento é
+  encerrado junto *(decisão do responsável, 2026-12-02)*.
 - **RN006 — Marcação.** Examinador marca cada item como certo/errado; marcar de novo
   **substitui** (correção antes da decisão); registra quem marcou. O item precisa ser da
   faixa-alvo (*"Item não pertence à faixa do exame"*) e do perfil de requisitos do exame
@@ -313,7 +316,8 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
   `stripes` + 1, faixa mantida. Reprovado: nada muda.
 - **RN008a — Evento encerrado.** Encerrar o evento bloqueia presença e marcação (RN016).
   Só se encerra evento **sem exame em andamento**: decida cada exame (ou remova a presença)
-  antes de encerrar (RN016). Os exames em andamento de eventos encerrados antes desta regra
+  antes de encerrar, ou encerre removendo as presenças pendentes (RN016, RN020) *(decisão do
+  responsável, 2026-12-02)*. Os exames em andamento de eventos encerrados antes desta regra
   continuam decidíveis: o sensei **ainda pode decidir** esses exames no evento encerrado,
   e a decisão libera o aluno (RN005) *(decisão do responsável, 2026-11-30)*. Em vez da
   decisão, qualquer examinador pode **remover a presença** desses exames no próprio evento
@@ -357,7 +361,20 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
   primeiro."* (ou *"… de N alunos primeiro."*; 409), e nada do pedido é gravado, inclusive
   se a presença for confirmada no mesmo instante. Reabrir continua permitido, e reenviar
   "encerrado" para um evento já encerrado (renomear) é aceito *(decisão do responsável,
-  2026-11-30)*.
+  2026-11-30)*. O encerramento comum continua com essa recusa; para encerrar mesmo assim,
+  existe o **encerramento com remoção das presenças pendentes**, só por pedido explícito de
+  qualquer examinador (o responsável recebe 403): o pedido leva a lista **exata** dos alunos
+  com exame em andamento que o examinador viu, cada um com o seu exame, até **33** por pedido
+  (*"Não é possível remover mais de 33 presenças ao encerrar o evento. Decida ou remova a
+  presença de alguns alunos primeiro."*, 400), e o evento é encerrado e cada presença listada
+  é removida como no RN020, **tudo ou nada**: nunca fica evento encerrado com exame em
+  andamento, nem exame apagado com o evento aberto. Exame em andamento fora da lista, aluno da
+  lista sem exame em andamento no evento, exame decidido ou outro exame do aluno → *"A lista
+  de alunos com exame em andamento mudou. Confira de novo antes de encerrar."* (409),
+  inclusive se mudar no mesmo instante; evento já encerrado → *"O evento já está
+  encerrado."* (409); outra alteração do evento no mesmo instante → *"Outra alteração está em
+  andamento. Tente de novo."* (409); em nenhum desses casos nada é apagado nem encerrado.
+  Exames decididos não são afetados *(decisão do responsável, 2026-12-02)*.
   O evento escolhe o perfil de requisitos (§ 3.2.1; padrão: o principal): o perfil precisa
   existir (*"Perfil de requisitos não encontrado"*, 404) e estar pronto (*"O perfil ainda está
   sendo copiado. Aguarde o fim da cópia para usá-lo em um evento."*, 409; perfil em exclusão:

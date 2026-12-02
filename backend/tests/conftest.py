@@ -866,6 +866,10 @@ SCENARIO_SENSEI = User(
 )
 _SCENARIO_EXAM_PATH = {"id": SCENARIO_EVENT_ID, "student_id": SCENARIO_STUDENT_ID}
 _SCENARIO_ANSWER_PATH = {**_SCENARIO_EXAM_PATH, "requirement_id": SCENARIO_REQUIREMENT.id}
+# Id of Ana's exam in ``event-1``, set by ``exam_scenario`` (a UUID): the body of
+# ``POST /events/{id}/close`` names it, and the route builds it without reading
+# DynamoDB, so a throttled call is always one of the route's own.
+_SCENARIO_EXAM_IDS: dict[str, str] = {}
 
 
 @pytest.fixture
@@ -911,6 +915,7 @@ def exam_scenario(seeded: list[Belt], monkeypatch: pytest.MonkeyPatch) -> None:
         None,
     )
     assert confirmed["statusCode"] == 201, confirmed["body"]
+    _SCENARIO_EXAM_IDS[SCENARIO_STUDENT_ID] = response_json(confirmed)["id"]
 
 
 def _belt_edit() -> dict[str, Any]:
@@ -928,6 +933,19 @@ def _student_registration() -> dict[str, Any]:
         "stripes": 0,
     }
     return student_handlers.create_student(api_event(GUARDIAN, body=body), None)
+
+
+def _close_removing() -> dict[str, Any]:
+    """``POST /events/{id}/close`` of ``event-1``, removing Ana's attendance (#211)."""
+    removals = [
+        {"student_id": SCENARIO_STUDENT_ID, "exam_id": _SCENARIO_EXAM_IDS[SCENARIO_STUDENT_ID]}
+    ]
+    return event_handlers.close_with_removals(
+        api_event(
+            EXAMINER, path={"id": SCENARIO_EVENT_ID}, body={"remove_attendance_of": removals}
+        ),
+        None,
+    )
 
 
 def scenario_requirement_body(**changes: Any) -> dict[str, Any]:
@@ -1023,4 +1041,5 @@ SCENARIO_ROUTES: dict[str, Route] = {
     "POST .../decision": lambda: exam_handlers.decide_exam(
         api_event(SCENARIO_SENSEI, path=_SCENARIO_EXAM_PATH, body={"result": "APPROVED"}), None
     ),
+    "POST /events/{id}/close": _close_removing,
 }

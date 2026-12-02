@@ -1283,7 +1283,8 @@ Resources:
   # Exams of an event (examiners only). With ?include=marked_count (#211, the
   # window that closes the event removing its attendances), one strongly
   # consistent Query with Select=COUNT in Answers per exam in progress: the
-  # table only, never an index.
+  # table only, never an index, and only the count (dynamodb:Select), never
+  # the answers themselves.
   ListEventExamsFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -1302,6 +1303,9 @@ Resources:
             - Effect: Allow
               Action: dynamodb:Query
               Resource: !GetAtt AnswersTable.Arn
+              Condition:
+                StringEquals:
+                  dynamodb:Select: COUNT
       Events:
         Api:
           Type: HttpApi
@@ -1542,9 +1546,67 @@ Resources:
             Path: /events/{id}/exams/{student_id}
             Method: DELETE
 
+  # Closing an open event removing the attendances still in progress
+  # (examiners only, RN016, RN020; decision of 2026-12-02, #211). GetItem:
+  # the event with its counters (strongly consistent), and again to
+  # translate a failed condition. Query: the event's exams (strongly
+  # consistent; the table, never an index). BatchGetItem: the students of
+  # the exams removed (strongly consistent). One TransactWriteItems of at
+  # most 100 items: conditional Update of the event (CLOSED, exam_count - N,
+  # exam_removals + N, only while open with the counters read) + per student
+  # the conditional Delete of the exam (same id, IN_PROGRESS), the Put of
+  # its pending removal in Answers (only the reserved partition:
+  # dynamodb:LeadingKeys) and the conditional Update of the student (marker
+  # and its event removed, exam_count - 1). Then one asynchronous Invoke of
+  # the cleanup below with every exam removed ({"exam_ids": [...]}). 15 s:
+  # the reads, up to 4 attempts of the transaction and the Invoke (up to
+  # about 7 s when the Lambda API hangs).
+  CloseEventWithRemovalsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.events.close_with_removals
+      Timeout: 15
+      Environment:
+        Variables:
+          EXAM_REMOVAL_CLEANUP_FUNCTION: !Ref RemovedExamCleanupFunction
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt EventsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:DeleteItem
+              Resource: !GetAtt ExamsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:BatchGetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt StudentsTable.Arn
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt AnswersTable.Arn
+              Condition:
+                ForAllValues:StringEquals:
+                  dynamodb:LeadingKeys: ["#exam-removals"]
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !GetAtt RemovedExamCleanupFunction.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /events/{id}/close
+            Method: POST
+
   # Background deletion of the answers of removed exams (no route; invoked
-  # only by the function above, InvocationType=Event, with {"exam_id"}; one
-  # run for several exams takes {"exam_ids": [...]}, #211). Reads the pending
+  # only by the two functions above, InvocationType=Event: the removal of one
+  # attendance with {"exam_id"}, the closing that removes several with
+  # {"exam_ids": [...]}, #211). Reads the pending
   # removals and each exam's answers (strongly consistent Query on Answers)
   # and deletes every answer with its -1 on the item's answer_count (a
   # TransactWriteItems of a Delete in Answers and an Update in Requirements),

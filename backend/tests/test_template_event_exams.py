@@ -3,9 +3,10 @@
 ``GET /events/{id}/exams?include=marked_count`` counts the answers of each exam
 in progress (``Query`` with ``Select="COUNT"`` in ``Answers``). Least privilege:
 the function gets only ``dynamodb:Query`` on the ``Answers`` table itself (no
-index, no write, no other action), besides what the list already had. No
-table, no GSI, the same ``DevCapacity``. The boundary of #179 is checked for
-every function by ``test_cd_function_boundary.py``.
+index, no write, no other action), and only with ``dynamodb:Select`` ``COUNT``
+(it never reads the answers themselves), besides what the list already had.
+No table, no GSI, the same ``DevCapacity``. The boundary of #179 is checked
+for every function by ``test_cd_function_boundary.py``.
 """
 
 from pathlib import Path
@@ -66,11 +67,12 @@ def test_rn020_list_event_exams_function_with_least_privilege(template: dict[str
                     "Resource": _arn("StudentsTable"),
                 },
                 # The COUNT of the answers of each exam in progress (#211): the
-                # table only, never an index, never a write.
+                # table only, never an index, never a write, and only the count.
                 {
                     "Effect": "Allow",
                     "Action": "dynamodb:Query",
                     "Resource": _arn("AnswersTable"),
+                    "Condition": {"StringEquals": {"dynamodb:Select": "COUNT"}},
                 },
             ]
         }
