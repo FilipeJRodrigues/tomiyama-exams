@@ -1,7 +1,9 @@
 """Removal of an attendance confirmed by mistake (RN020, decision of 2026-11-30, #199).
 
 ``DELETE /events/{id}/exams/{student_id}``, no body, 204. Any examiner; only an
-exam in progress (RN010) of an open event (RN016), with or without marks. One
+exam in progress (RN010), with or without marks, in an open or (since #210,
+decision of 2026-12-02) a closed event; the closed event is covered in
+``test_attendance_removal_closed_event.py``. One
 transaction deletes the exam, frees the student (the marker and its event,
 ``exam_count`` - 1), adjusts the event (``exam_count`` - 1, ``exam_removals``
 + 1) and records the exam's pending removal; the marks and their
@@ -37,10 +39,9 @@ from conftest import (
 from domain import dates
 from domain import requirement_profiles as profile_rules
 from domain.eligibility import ExamKind
-from domain.errors import ConflictError, ValidationError
+from domain.errors import ConflictError
 from domain.events import MSG_EVENT_PROFILE_LOCKED, EventStatus, ExamEvent
 from domain.exams import (
-    MSG_EVENT_CLOSED,
     MSG_EVENT_NOT_FOUND,
     MSG_EXAM_DECIDED,
     MSG_EXAM_NOT_FOUND,
@@ -242,11 +243,9 @@ def test_rn020_decided_exam_is_refused_even_in_a_closed_event(status: ExamStatus
         assert refused.value.message == MSG_EXAM_DECIDED == "Exame já decidido"
 
 
-def test_rn020_closed_event_is_refused_with_the_attendance_message() -> None:
-    with pytest.raises(ValidationError) as refused:
-        ensure_can_remove(_exam(), replace(EVENT, status=EventStatus.CLOSED))
-
-    assert refused.value.message == MSG_EVENT_CLOSED == "Evento encerrado"
+def test_rn020_exam_in_progress_of_a_closed_event_may_be_removed() -> None:
+    """Decision of 2026-12-02 (#210): the closed event no longer refuses the removal."""
+    ensure_can_remove(_exam(), replace(EVENT, status=EventStatus.CLOSED))
 
 
 # --- the removal and its effects ------------------------------------------------------
@@ -542,29 +541,31 @@ def test_rn020_without_login_is_401(students: list[Student]) -> None:
     assert response["statusCode"] == 401
 
 
-def test_rn020_closed_event_is_400_and_nothing_is_written(
+def test_rn020_closed_event_is_204_without_reopening(
     students: list[Student], invocations: CopyInvocations
 ) -> None:
-    """An exam left in progress in an event closed before #198: reopen, remove, close again."""
-    _attend(students[0])
+    """An exam left in progress in an event closed before #198 (decision of 2026-12-02, #210).
+
+    Until #210 this answered 400 "Evento encerrado" and the event had to be
+    reopened; now the removal goes through and the event stays closed.
+    """
+    exam = _attend(students[0])
     table(EVENTS_TABLE_ENV).update_item(
         Key={"id": EVENT.id},
         UpdateExpression="SET #status = :closed",
         ExpressionAttributeNames={"#status": "status"},
         ExpressionAttributeValues={":closed": "CLOSED"},
     )
-    before = dynamodb_snapshot()
-    calls_before = len(invocations.calls)
 
     response = _remove(students[0])
 
-    assert response["statusCode"] == 400
-    assert response_json(response) == {"message": "Evento encerrado"}
-    assert dynamodb_snapshot() == before
-    assert len(invocations.calls) == calls_before
-    # Reopened, the removal goes through.
-    event_repo.save_event(replace(EVENT, status=EventStatus.OPEN))
-    assert _remove(students[0]) == {"statusCode": 204}
+    assert response == {"statusCode": 204}
+    assert _raw(EXAMS_TABLE_ENV, {"event_id": EVENT.id, "student_id": students[0].id}) is None
+    event_item = _event_item()
+    assert event_item["status"] == "CLOSED"
+    assert (int(event_item["exam_count"]), int(event_item["exam_removals"])) == (0, 1)
+    assert "exam_in_progress_id" not in _student_item(students[0])
+    assert [call["Payload"] for call in invocations.calls] == [{"exam_id": exam["id"]}]
 
 
 @pytest.mark.parametrize("closed", [False, True], ids=["open", "closed"])

@@ -11,6 +11,11 @@ An open event is closed only while none of its exams is in progress
 #198): closing used to leave students held by an exam nobody saw on the exam
 day (RN005). Reopening, and resending ``CLOSED`` for an event already closed
 (renaming an old event), are still accepted.
+
+A closed event blocks the attendance and the marking (RN016), but not the
+removal of an attendance (RN020, decision of 2026-12-02, #210): an exam left
+in progress in it is decided by the sensei (RN008a) or has its attendance
+removed, without reopening the event.
 """
 
 import uuid
@@ -48,7 +53,7 @@ MSG_EVENT_CLOSE_IN_PROGRESS = (
 
 
 class EventStatus(StrEnum):
-    """Event status; a closed event blocks attendance and marking (RN016)."""
+    """Event status; a closed event blocks attendance and marking (RN016), not removal (RN020)."""
 
     OPEN = "OPEN"
     CLOSED = "CLOSED"

@@ -277,8 +277,8 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
   2026-11-02)*.
 - **RN020 — Remoção de presença.** Qualquer examinador desfaz uma presença confirmada por
   engano, como quem a confirma (o responsável recebe 403), sem aprovar nem reprovar o aluno.
-  Só em evento **aberto** (encerrado → *"Evento encerrado"*, 400, a mensagem da presença) e
-  só com o exame **em andamento** (decidido → *"Exame já decidido"*, 409, RN010); itens já
+  Vale em evento **aberto ou encerrado** *(decisão do responsável, 2026-12-02)* e só com o
+  exame **em andamento** (decidido → *"Exame já decidido"*, 409, RN010); itens já
   marcados não impedem a remoção. O exame e **todas as suas marcações** são apagados por
   completo, sem histórico, e o aluno volta a ficar como antes da presença: sai o marcador do
   exame em andamento (RN005), a graduação volta a ser editável, ele pode ter presença em outro
@@ -286,8 +286,10 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
   evento e no aluno (se era o único, a exclusão do evento e do aluno, RN016/RN018, a troca do
   perfil do evento e a trava de graduação do responsável, RN013, voltam a ser permitidas) e uma
   resposta a menos em cada item que tinha marcação desse exame. Exame inexistente → *"Exame não
-  encontrado"* (404). Para limpar um exame preso num evento já encerrado: reabrir, remover (ou
-  decidir) e encerrar de novo *(decisão do responsável, 2026-11-30)*.
+  encontrado"* (404) *(decisão do responsável, 2026-11-30)*. Um exame preso em andamento num
+  evento encerrado é removido direto, sem reabrir o evento, que continua encerrado, com os mesmos
+  efeitos e contadores; no evento encerrado, a presença e a marcação continuam bloqueadas
+  (*"Evento encerrado"*, 400, RN016) *(decisão do responsável, 2026-12-02)*.
 - **RN006 — Marcação.** Examinador marca cada item como certo/errado; marcar de novo
   **substitui** (correção antes da decisão); registra quem marcou. O item precisa ser da
   faixa-alvo (*"Item não pertence à faixa do exame"*) e do perfil de requisitos do exame
@@ -313,7 +315,10 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
   Só se encerra evento **sem exame em andamento**: decida cada exame (ou remova a presença)
   antes de encerrar (RN016). Os exames em andamento de eventos encerrados antes desta regra
   continuam decidíveis: o sensei **ainda pode decidir** esses exames no evento encerrado,
-  e a decisão libera o aluno (RN005) *(decisão do responsável, 2026-11-30)*.
+  e a decisão libera o aluno (RN005) *(decisão do responsável, 2026-11-30)*. Em vez da
+  decisão, qualquer examinador pode **remover a presença** desses exames no próprio evento
+  encerrado, sem reabri-lo (RN020), o que também libera o aluno *(decisão do responsável,
+  2026-12-02)*.
 - **RN010 — Decisão final.** Decidido, não se alteram respostas nem a decisão
   (*"Exame já decidido"*).
 - **RN011 — Certificado.** Só para exame **aprovado** (faixa **e** grau), em PDF (§ 7).
@@ -344,7 +349,8 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
   cores: só o admin master — outro examinador que envie um desses campos com valor
   diferente do gravado → *"Somente o administrador master altera nome, kyū, ordem, nível e
   cores da faixa"* (403); reenviar o mesmo valor é aceito *(decisão do responsável, 2026-11-12)*.
-- **RN016 — Evento.** Só examinador gerencia. Encerrado bloqueia presença e marcação.
+- **RN016 — Evento.** Só examinador gerencia. Encerrado bloqueia presença e marcação, mas não
+  a remoção de presença (RN020) *(decisão do responsável, 2026-12-02)*.
   Evento com exames não pode ser excluído (*"Evento possui exames registrados"*).
   Evento aberto com algum exame em andamento não pode ser encerrado: *"Não é possível
   encerrar o evento com exames em andamento. Decida ou remova a presença de 1 aluno

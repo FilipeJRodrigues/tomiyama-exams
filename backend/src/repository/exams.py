@@ -643,15 +643,21 @@ def decide_exam(decided: Exam, expected: Graduation, approved: Student | None) -
 def _event_removal_item(exam: Exam, discount: bool) -> dict[str, Any]:
     """The event's update in the removal: ``exam_removals`` + 1 and ``exam_count`` - 1.
 
-    Conditioned on the event existing and being open (RN016). ``exam_count``
-    is discounted only if ``discount``, and then only while it is above
-    zero, so it never goes negative. ``discount`` is False only for an exam
-    the counter never counted (written by hand; the API counts every
-    attendance).
+    Conditioned on the event existing, open or closed: since #210 (decision
+    of 2026-12-02) the removal is allowed in a closed event too, so the
+    status is not checked. ``exam_count`` is discounted only if
+    ``discount``, and then only while it is above zero, so it never goes
+    negative. ``discount`` is False only for an exam the counter never
+    counted (written by hand; the API counts every attendance).
+
+    Both counters move in a closed event as in an open one, so the guard of
+    the closing (``repository.events.close_event``, conditioned on both)
+    still sees every removal after a reopening, and the delete of the event
+    (``exam_count`` zero) is allowed again once its last exam is removed.
     """
     update = f"ADD {EXAM_REMOVALS} :one"
-    condition = "attribute_exists(id) AND #status = :open"
-    values: dict[str, Any] = {":one": 1, ":open": EventStatus.OPEN.value}
+    condition = "attribute_exists(id)"
+    values: dict[str, Any] = {":one": 1}
     if discount:
         update += f", {EXAM_COUNT} :minus_one"
         condition += f" AND {EXAM_COUNT} > :zero"
@@ -662,7 +668,6 @@ def _event_removal_item(exam: Exam, discount: bool) -> dict[str, Any]:
             "Key": {"id": exam.event_id},
             "UpdateExpression": update,
             "ConditionExpression": condition,
-            "ExpressionAttributeNames": {"#status": "status"},
             "ExpressionAttributeValues": values,
         }
     }
@@ -778,8 +783,8 @@ def remove_exam(exam: Exam, removed_by: str, removed_at: str) -> None:
        ``IN_PROGRESS``: a decided exam is never deleted (RN010), and of two
        simultaneous removals only one passes;
     2. ``Update`` of the event: ``exam_removals`` + 1 and ``exam_count`` - 1
-       (RN016, RN018, #144), only if it exists, is open and the counter is
-       above zero;
+       (RN016, RN018, #144), only if it exists (open or closed, #210) and
+       the counter is above zero;
     3. ``Put`` of the exam's pending removal in ``Answers``
        (``answer_repo.pending_removal_put``): the marks are deleted
        afterwards, in the background, and this record says they may be left;
@@ -793,7 +798,9 @@ def remove_exam(exam: Exam, removed_by: str, removed_at: str) -> None:
     that read) or on the event's counter (an exam the counter never counted)
     plans again; on the exam or the event it is the answer, after a
     strongly consistent re-read: exam deleted or replaced → 404, decided →
-    409 (RN010); event deleted → 404, closed → 400 (RN016).
+    409 (RN010); event deleted → 404. An event closed (or reopened) between
+    the route's read and the write changes nothing: the removal is allowed
+    in both (decision of 2026-12-02, #210).
     ``TransactionConflict`` and throttling inside the transaction are
     retried with a short backoff, as in the attendance; throttling of the
     whole request is a 503 at once. Nothing is written in any refusal.
@@ -807,7 +814,6 @@ def remove_exam(exam: Exam, removed_by: str, removed_at: str) -> None:
         NotFoundError: If the exam (or the event) is gone or was replaced.
         ConflictError: If the exam was decided meanwhile, or the
             transaction kept conflicting after every attempt.
-        ValidationError: If the event was closed meanwhile.
         ServiceUnavailableError: If a read, the transaction or a re-read kept
             throttling (503).
     """
@@ -837,8 +843,8 @@ def remove_exam(exam: Exam, removed_by: str, removed_at: str) -> None:
                 )
                 if not stored:
                     raise NotFoundError(MSG_EVENT_NOT_FOUND) from exc
-                if stored.get("status") != EventStatus.OPEN.value:
-                    raise ValidationError(MSG_EVENT_CLOSED) from exc
+                # Open or closed, the status is not a refusal (#210): only
+                # the counter that the condition checked is left to explain.
                 if int(stored.get(EXAM_COUNT, 0)) <= 0:
                     logger.warning(
                         "Exam %s removed without discounting exam_count of event %s (not counted)",
