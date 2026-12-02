@@ -861,6 +861,21 @@ def test_rn020_discard_in_conflict_until_the_deadline_writes_nothing(
 def test_rn020_cleanup_handler_refuses_an_invalid_event(students: list[Student]) -> None:
     assert cleanup.handler({"exam_id": 7}, None) == {"outcome": "INVALID_EVENT"}
     assert cleanup.handler({"exam_id": ""}, None) == {"outcome": "INVALID_EVENT"}
+    # Several exams at once (#211): a non-empty list of non-empty texts, without exam_id.
+    for invalid in (
+        {"exam_ids": []},
+        {"exam_ids": None},
+        {"exam_ids": "exam-1"},
+        {"exam_ids": {"exam-1": True}},
+        {"exam_ids": [""]},
+        {"exam_ids": [7]},
+        {"exam_ids": [None]},
+        {"exam_ids": [["exam-1"]]},
+        {"exam_ids": ["exam-1", ""]},
+        {"exam_ids": ["exam-1"], "exam_id": "exam-1"},
+        {"exam_ids": ["exam-1"], "exam_id": None},
+    ):
+        assert cleanup.handler(invalid, None) == {"outcome": "INVALID_EVENT"}, invalid
     # Without an exam id (a run started by hand), every pending removal.
     assert cleanup.handler({}, None)["outcome"] == "DONE"
     assert cleanup.handler(None, None)["outcome"] == "DONE"

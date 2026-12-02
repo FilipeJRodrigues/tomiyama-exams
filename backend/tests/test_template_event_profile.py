@@ -145,6 +145,9 @@ def test_rn016_no_new_event_route(template: dict[str, Any]) -> None:
         ("GET", "/events/{id}"),
         ("PUT", "/events/{id}"),
         ("DELETE", "/events/{id}"),
+        # The closing that removes the attendances in progress (RN016, RN020,
+        # #211), not a route of the events' profile.
+        ("POST", "/events/{id}/close"),
         ("GET", "/events/{id}/exams"),
         ("POST", "/events/{id}/exams"),
         ("GET", "/events/{id}/exams/{student_id}"),

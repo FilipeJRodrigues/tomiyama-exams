@@ -47,6 +47,12 @@ rules are kept by the writes themselves, not by an earlier read (#144):
   profile (``change_event_profile``) is not retried: it is only written to
   an event without exams, and the route answers its 409 from the exams it
   sees before the write.
+- **Closing removing the attendances in progress** (RN016, RN020, decision
+  of 2026-12-02, #211). The event and its counters are read together
+  (``get_event_with_counters``), and the event's write is one item
+  (``closing_update_item``) of the transaction that also deletes the exams
+  (``repository.exams.close_event_removing``), with the same guard as the
+  closing above: the event still open and both counters as read.
 """
 
 import logging
@@ -279,11 +285,94 @@ def get_exam_counters(event_id: str) -> ExamCounters:
         )
         or {}
     )
+    return _counters_of(item)
+
+
+def _counters_of(item: dict[str, Any]) -> ExamCounters:
+    """The counters of a stored event item (each None when absent)."""
 
     def counter(name: str) -> int | None:
         return int(item[name]) if name in item else None
 
     return ExamCounters(exam_count=counter(EXAM_COUNT), exam_removals=counter(EXAM_REMOVALS))
+
+
+def get_event_with_counters(event_id: str) -> tuple[ExamEvent, ExamCounters] | None:
+    """Return the event and its exam counters from one read, or None if it does not exist.
+
+    One strongly consistent ``GetItem`` of the whole item, so the event (its
+    status) and both counters come from the same instant. The closing that
+    removes the attendances (#211) reads them **before** the exams of the
+    event, and its write is conditioned on the event still being open with
+    these counters (``closing_update_item``), as the closing of #198.
+
+    Raises:
+        ServiceUnavailableError: If the table kept throttling (503).
+    """
+    item = get_item_or_busy(table(EVENTS_TABLE_ENV), {"id": event_id}, ConsistentRead=True)
+    if not item:
+        return None
+    return _from_item(item), _counters_of(item)
+
+
+def closing_update_item(
+    event: ExamEvent, counters: ExamCounters, removed: int, now_iso: str
+) -> dict[str, Any]:
+    """The event's ``Update`` in the transaction that closes it removing attendances (#211).
+
+    Sets ``status`` ``CLOSED`` and ``updated_at``; with ``removed`` above zero
+    also ``exam_count`` - ``removed`` (never below zero) and ``exam_removals``
+    + ``removed``, as ``removed`` removals of an attendance would (RN020).
+    Neither the name nor the profile is written, so a rename at the same
+    instant is kept. Conditioned on the event existing, being ``OPEN`` and
+    having both counters as read (each absent when None), like the guard of
+    the closing (``close_event``, #198): any attendance or removal after the
+    read refuses the whole transaction. With the counters fixed by the
+    condition, the new values are computed here and written with ``SET``.
+
+    Args:
+        event: The event as read (open).
+        counters: The counters read with it (``get_event_with_counters``).
+        removed: How many attendances the same transaction removes.
+        now_iso: Current UTC timestamp, the new ``updated_at``.
+    """
+    names = {"#status": "status", "#count": EXAM_COUNT, "#removals": EXAM_REMOVALS}
+    values: dict[str, Any] = {
+        ":closed": EventStatus.CLOSED.value,
+        ":open": EventStatus.OPEN.value,
+        ":now": now_iso,
+    }
+    sets = ["#status = :closed", "updated_at = :now"]
+    if removed > 0:
+        count = counters.exam_count or 0
+        if count < removed:
+            logger.warning(
+                "Event %s closed removing %d attendances with exam_count %s (not counted)",
+                event.id,
+                removed,
+                counters.exam_count,
+            )
+        sets += ["#count = :count_after", "#removals = :removals_after"]
+        values[":count_after"] = max(0, count - removed)
+        values[":removals_after"] = (counters.exam_removals or 0) + removed
+    conditions = ["attribute_exists(id)", "#status = :open"]
+    pinned = (("count", counters.exam_count), ("removals", counters.exam_removals))
+    for placeholder, value in pinned:
+        if value is None:
+            conditions.append(f"attribute_not_exists(#{placeholder})")
+        else:
+            conditions.append(f"#{placeholder} = :{placeholder}")
+            values[f":{placeholder}"] = value
+    return {
+        "Update": {
+            "TableName": table(EVENTS_TABLE_ENV).name,
+            "Key": {"id": event.id},
+            "UpdateExpression": "SET " + ", ".join(sets),
+            "ConditionExpression": " AND ".join(conditions),
+            "ExpressionAttributeNames": names,
+            "ExpressionAttributeValues": values,
+        }
+    }
 
 
 def close_event(event: ExamEvent, counters: ExamCounters) -> bool:

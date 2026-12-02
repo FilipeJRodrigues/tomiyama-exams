@@ -64,6 +64,37 @@ def paginate(operation: Any, **kwargs: Any) -> Iterator[dict[str, Any]]:
         kwargs["ExclusiveStartKey"] = last_key
 
 
+def count_items(operation: Any, **kwargs: Any) -> int:
+    """Return how many items a scan or query matches (``Select="COUNT"``), over every page.
+
+    A ``COUNT`` returns no items, but DynamoDB still stops each page at 1 MB
+    of data read and returns ``LastEvaluatedKey``: the count of each page is
+    summed until there is none. The cost is that of reading the items (their
+    size), not of returning them.
+
+    Args:
+        operation: ``table.scan`` or ``table.query``.
+        **kwargs: Arguments forwarded to the operation (``Select`` is set here).
+
+    Raises:
+        ServiceUnavailableError: If a page kept throttling after botocore's retries (503).
+        ClientError: Any other DynamoDB error, unchanged.
+    """
+    kwargs["Select"] = "COUNT"
+    total = 0
+    while True:
+        try:
+            response = operation(**kwargs)
+        except ClientError as exc:
+            raise_if_throttled(exc, _describe(operation, kwargs))
+            raise
+        total += int(response.get("Count", 0))
+        last_key = response.get("LastEvaluatedKey")
+        if not last_key:
+            return total
+        kwargs["ExclusiveStartKey"] = last_key
+
+
 def _describe(operation: Any, kwargs: dict[str, Any]) -> str:
     """Describe a scan or query for the log, e.g. ``Query on Exams (index by_student)``."""
     name = getattr(operation, "__name__", "operation").capitalize()
@@ -198,19 +229,25 @@ def batch_get(
     keys: Iterable[dict[str, Any]],
     *,
     attributes: Sequence[str] | None = None,
+    consistent: bool = False,
 ) -> list[dict[str, Any]]:
     """Read items by key from the ``target`` table with ``BatchGetItem``.
 
-    Eventually consistent, 100 keys per call; missing keys are left out of the
-    result, in no particular order. Keys that DynamoDB returns as unprocessed
-    (part of the batch ran out of capacity) are asked again with a short
-    exponential backoff and jitter, as AWS recommends.
+    Eventually consistent unless ``consistent``, 100 keys per call; missing
+    keys are left out of the result, in no particular order. Keys that
+    DynamoDB returns as unprocessed (part of the batch ran out of capacity)
+    are asked again with a short exponential backoff and jitter, as AWS
+    recommends.
 
     Args:
         target: DynamoDB ``Table`` resource.
         keys: Distinct keys (``BatchGetItem`` refuses a repeated key).
         attributes: Top-level attributes to read (``ProjectionExpression``,
             with every name escaped); None reads whole items.
+        consistent: Read with ``ConsistentRead=True`` (1 RCU per 4 KB of each
+            item instead of 0.5), on every call, the retries of the
+            unprocessed keys included: the closing of an event that removes
+            its attendances plans each student's write on it (#211).
 
     Raises:
         ServiceUnavailableError: If the whole call kept throttling after
@@ -224,6 +261,8 @@ def batch_get(
     if attributes:
         names = {f"#p{index}": attribute for index, attribute in enumerate(attributes)}
         options = {"ProjectionExpression": ", ".join(names), "ExpressionAttributeNames": names}
+    if consistent:
+        options["ConsistentRead"] = True
     items: list[dict[str, Any]] = []
     for start in range(0, len(keys), BATCH_GET_LIMIT):
         # DynamoDB echoes the projection in ``UnprocessedKeys``, so retries keep it.
@@ -242,6 +281,11 @@ def batch_get(
             request = response.get("UnprocessedKeys") or {}
             if not request:
                 break
+            if consistent:
+                # DynamoDB echoes ConsistentRead too; kept even if an answer did not.
+                request = {
+                    name: {**entry, "ConsistentRead": True} for name, entry in request.items()
+                }
         if request:
             logger.warning(
                 "BatchGetItem on %s still had unprocessed keys after %d calls",

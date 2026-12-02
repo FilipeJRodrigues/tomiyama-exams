@@ -102,6 +102,13 @@ ALREADY_BUSY = [
     ("POST .../decision", "GetItem", EXAMS_TABLE_ENV),
     ("POST .../decision", "GetItem", STUDENTS_TABLE_ENV),
     ("POST .../decision", "TransactWriteItems", EXAMS_TABLE_ENV),
+    # The closing that removes the attendances in progress (#211): the event
+    # with its counters, the exams, the students (strongly consistent
+    # BatchGetItem) and the transaction.
+    ("POST /events/{id}/close", "GetItem", EVENTS_TABLE_ENV),
+    ("POST /events/{id}/close", "Query", EXAMS_TABLE_ENV),
+    ("POST /events/{id}/close", "BatchGetItem", STUDENTS_TABLE_ENV),
+    ("POST /events/{id}/close", "TransactWriteItems", EXAMS_TABLE_ENV),
 ]
 
 
@@ -135,8 +142,9 @@ def test_throttled_call_answers_503_and_writes_nothing(
         ("POST /events/{id}/exams", "TransactWriteItems", EXAMS_TABLE_ENV),
         ("PUT .../answers/{requirement_id}", "TransactWriteItems", ANSWERS_TABLE_ENV),
         ("POST .../decision", "TransactWriteItems", EXAMS_TABLE_ENV),
+        ("POST /events/{id}/close", "TransactWriteItems", EXAMS_TABLE_ENV),
     ],
-    ids=["attendance", "marking", "decision"],
+    ids=["attendance", "marking", "decision", "closing with removals"],
 )
 def test_every_throttling_code_of_a_transaction_answers_503(
     exam_scenario: None,
@@ -164,8 +172,9 @@ def test_every_throttling_code_of_a_transaction_answers_503(
         ("PUT .../answers/{requirement_id}", ANSWERS_TABLE_ENV),
         ("DELETE .../answers/{requirement_id}", ANSWERS_TABLE_ENV),
         ("POST .../decision", EXAMS_TABLE_ENV),
+        ("POST /events/{id}/close", EXAMS_TABLE_ENV),
     ],
-    ids=["attendance", "marking", "unmarking", "decision"],
+    ids=["attendance", "marking", "unmarking", "decision", "closing with removals"],
 )
 def test_transaction_throttled_inside_on_every_attempt_answers_503(
     exam_scenario: None,

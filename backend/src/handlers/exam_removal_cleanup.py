@@ -1,14 +1,24 @@
 """Background deletion of the answers of removed exams (RN020, #199).
 
-Invoked asynchronously (``InvocationType=Event``) by ``DELETE
-/events/{id}/exams/{student_id}`` with ``{"exam_id": "<id>"}``, right after
-the transaction that deleted the exam, freed the student and wrote the exam's
-*pending removal* (``repository.answers``); no API route reaches it. A run:
+Invoked asynchronously (``InvocationType=Event``) right after the transaction
+that deleted an exam, freed its student and wrote the exam's *pending
+removal* (``repository.answers``); no API route reaches it. The event names
+the exams removed by that request:
+
+- ``{"exam_id": "<id>"}``: one exam, from ``DELETE
+  /events/{id}/exams/{student_id}`` (``answer_repo.start_cleanup``);
+- ``{"exam_ids": ["<id>", ...]}``: several exams removed at once, in one run
+  instead of one run per exam (``answer_repo.start_cleanup_many``, #211): a
+  non-empty list of non-empty texts;
+- neither (``{}``): a run started by hand, for every pending removal.
+
+Any other event (both keys, an id that is not a non-empty text, an empty
+list) is refused with ``INVALID_EVENT``, without reading anything. A run:
 
 1. reads the pending removals (one strongly consistent query);
-2. takes the one of ``exam_id`` and every other one at least
+2. takes those of the exams of the event and every other one at least
    ``STALE_AFTER_SECONDS`` old (its own run never started, or gave up);
-   started by hand without ``exam_id``, every pending removal;
+   started by hand, every pending removal;
 3. for each, reads the ids of the exam's answers (strongly consistent) and
    deletes them one by one with ``discard_answer`` (the answer and its -1 on
    the requirement's ``answer_count``, in one transaction), at most
@@ -36,7 +46,7 @@ import logging
 import os
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -83,7 +93,7 @@ def _is_stale(removal: PendingRemoval, now_iso: str) -> bool:
 
 
 def clean_removed_exams(
-    exam_id: str | None,
+    exam_ids: str | Iterable[str] | None,
     *,
     now_iso: str,
     deadline: float | None = None,
@@ -94,9 +104,11 @@ def clean_removed_exams(
     """Delete the answers of removed exams and then their pending removals (RN020).
 
     Args:
-        exam_id: The exam removed by the request that started the run; its
-            pending removal and the stale ones are taken. None takes every
-            pending removal (a run started by hand).
+        exam_ids: The exam (a text) or the exams (texts) removed by the
+            request that started the run; their pending removals and the
+            stale ones are taken, in the order of the pending removals
+            (oldest first). None takes every pending removal (a run started
+            by hand).
         now_iso: Current UTC timestamp, to tell the stale pending removals.
         deadline: ``clock()`` value after which no new read or write starts
             (``DeadlineExceededError``); None runs to the end.
@@ -126,11 +138,14 @@ def clean_removed_exams(
             raise DeadlineExceededError("Deadline passed while deleting answers")
         sleep(seconds)
 
+    wanted = None
+    if exam_ids is not None:
+        wanted = frozenset((exam_ids,) if isinstance(exam_ids, str) else exam_ids)
     pending = read(answer_repo.list_pending_removals, "reading the pending removals")
     chosen = [
         removal
         for removal in pending
-        if exam_id is None or removal.exam_id == exam_id or _is_stale(removal, now_iso)
+        if wanted is None or removal.exam_id in wanted or _is_stale(removal, now_iso)
     ]
     results: Counter[AnswerDiscard] = Counter()
     finished = 0
@@ -198,13 +213,54 @@ def _deadline(context: Any) -> float | None:
     return time.monotonic() + remaining_ms() / 1000 - SAFETY_MARGIN_SECONDS
 
 
-def handler(event: Any, context: Any) -> Outcome:
-    """Run the cleanup for ``event["exam_id"]`` (absent: every pending removal).
+class _InvalidEventError(ValueError):
+    """The event has none of the accepted forms."""
 
-    An error makes Lambda retry the invocation.
+
+def _is_exam_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _requested_exam_ids(event: Any) -> tuple[str, ...] | None:
+    """Return the exams the run was started for; None for every pending removal.
+
+    ``{"exam_ids": [...]}`` (a non-empty list of non-empty texts, without
+    ``exam_id``) or ``{"exam_id": "..."}`` (a non-empty text); neither key,
+    ``exam_id`` null, or an event that is not an object: a run by hand, as
+    before ``exam_ids`` existed.
+
+    Raises:
+        _InvalidEventError: Any other form.
     """
-    exam_id = event.get("exam_id") if isinstance(event, dict) else None
-    if exam_id is not None and (not isinstance(exam_id, str) or not exam_id):
-        logger.error("Cleanup of removed exams invoked with an invalid exam id: %r", event)
+    if not isinstance(event, dict):
+        return None
+    if "exam_ids" in event:
+        exam_ids = event["exam_ids"]
+        if (
+            "exam_id" in event
+            or not isinstance(exam_ids, list)
+            or not exam_ids
+            or not all(_is_exam_id(exam_id) for exam_id in exam_ids)
+        ):
+            raise _InvalidEventError
+        return tuple(exam_ids)
+    exam_id = event.get("exam_id")
+    if exam_id is None:
+        return None
+    if not _is_exam_id(exam_id):
+        raise _InvalidEventError
+    return (exam_id,)
+
+
+def handler(event: Any, context: Any) -> Outcome:
+    """Run the cleanup for ``event["exam_id"]`` or ``event["exam_ids"]`` (neither: every one).
+
+    An invalid event answers ``INVALID_EVENT`` and is not retried (retrying
+    would not make it valid). An error makes Lambda retry the invocation.
+    """
+    try:
+        exam_ids = _requested_exam_ids(event)
+    except _InvalidEventError:
+        logger.error("Cleanup of removed exams invoked with an invalid event: %r", event)
         return {"outcome": "INVALID_EVENT"}
-    return clean_removed_exams(exam_id, now_iso=dates.utc_now_iso(), deadline=_deadline(context))
+    return clean_removed_exams(exam_ids, now_iso=dates.utc_now_iso(), deadline=_deadline(context))
