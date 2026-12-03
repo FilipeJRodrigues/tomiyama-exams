@@ -617,10 +617,15 @@ def test_rn016_save_event_writes_the_same_fields_as_before(
 ) -> None:
     """``SET`` só dos campos do evento, sem ``profile_id`` nem contadores.
 
-    A condição continua só ``attribute_exists(id)``, como antes do #210.
+    Na reabertura, a condição continua só ``attribute_exists(id)``, como antes
+    do #210: reabrir é pedido de propósito. Na edição de evento aberto, desde o
+    #212, a condição também exige que o evento ainda esteja ``OPEN`` (um evento
+    encerrado no meio não é reaberto pela edição); o ``#status`` só aparece na
+    condição, não no ``SET``.
     """
     _attend(students[0])
-    if body.get("status") == "OPEN":
+    reopening = body.get("status") == "OPEN"
+    if reopening:
         _close_by_hand()
     answered, params = _script_event_updates(monkeypatch, [])
 
@@ -629,8 +634,15 @@ def test_rn016_save_event_writes_the_same_fields_as_before(
     assert response["statusCode"] == 200, response["body"]
     assert answered == ["moto"]
     written = params[0]
-    assert written["ConditionExpression"] == "attribute_exists(id)"
-    assert sorted(written["ExpressionAttributeNames"].values()) == sorted(
+    names = dict(written["ExpressionAttributeNames"])
+    if reopening:
+        assert written["ConditionExpression"] == "attribute_exists(id)"
+    else:
+        assert written["ConditionExpression"] == "attribute_exists(id) AND #status = :open"
+        assert names.pop("#status") == "status"
+        assert written["ExpressionAttributeValues"][":open"] == "OPEN"
+        assert "#status" not in written["UpdateExpression"]
+    assert sorted(names.values()) == sorted(
         ["name", "exam_date", "status", "created_at", "updated_at"]
     )
     assert "REMOVE" not in written["UpdateExpression"]
