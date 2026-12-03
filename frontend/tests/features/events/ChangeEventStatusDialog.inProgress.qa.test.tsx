@@ -212,7 +212,7 @@ describe('QA #198: contagem congelada e 409 de exames em andamento na janela de 
     });
   });
 
-  it('rn016 depois do 409, fechar e abrir de novo: sem o erro antigo, contagem nova (1) e só "Fechar"', async () => {
+  it('rn016 depois do 409, fechar e abrir de novo: sem o erro antigo, contagem nova (1), "Cancelar" e "Encerrar mesmo assim"', async () => {
     decideInProgress(db);
     server.use(
       http.get(`${EVENTS_URL}/${OPEN}/exams`, () => HttpResponse.json([]), { once: true }),
@@ -240,8 +240,10 @@ describe('QA #198: contagem congelada e 409 de exames em andamento na janela de 
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).not.toHaveTextContent('Não foi possível encerrar');
     expect(within(again).queryByRole('button', { name: 'Encerrar' })).toBeNull();
+    // #211: the closing that removes the attendances is offered; the focus starts on "Cancelar".
+    expect(within(again).getByRole('button', { name: 'Encerrar mesmo assim' })).toBeEnabled();
     await waitFor(() => {
-      expect(visibleClose(again)).toHaveFocus();
+      expect(within(again).getByRole('button', { name: 'Cancelar' })).toHaveFocus();
     });
     expect(reactWarnings()).toEqual([]);
   });

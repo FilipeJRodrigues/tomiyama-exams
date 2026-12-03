@@ -7,7 +7,9 @@
  * (`list_exam_notices`, `domain/notices.py`: RN019). The exam day (§ 6.3) gets the event
  * list and the attendance confirmation (`handlers/events.py`, `handlers/exams.py`,
  * `domain/exams.py`): RN005 and RN016, and the removal of an attendance confirmed by mistake
- * (`remove_attendance`: RN020). The exam screen (§ 6.4) gets the exam sheet with the
+ * (`remove_attendance`: RN020); closing an event may remove the attendances still in progress
+ * (`close_with_removals`, `domain/event_closing.py`: RN016, RN020, #211), with the marks of each
+ * exam in progress (`include=marked_count`). The exam screen (§ 6.4) gets the exam sheet with the
  * RN007 summary (`get_exam_sheet`, `domain/scoring.py`), the marking of its items
  * (`mark_answer`, `unmark_answer`, `domain/answers.py`: RN006, RN010, RN016) and the
  * examiners (`handlers/users.py`), the settings (`handlers/settings.py`) and the
@@ -141,6 +143,19 @@ const MSG_DEFAULT_SORT_ORDER_FULL =
   'Ordem: a faixa já tem um item na ordem 9999; informe a ordem do novo item';
 const MSG_KIND_FILTER = 'Filtro tipo: use THEORY ou PRACTICE';
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
+/** `include` of `GET /events/{id}/exams` (#211): only `marked_count`. */
+const INCLUDE_MARKED_COUNT = 'marked_count';
+const MSG_INCLUDE = 'Parâmetro include: use marked_count';
+/** `domain/event_closing.py` (#211): `POST /events/{id}/close`. */
+const MAX_REMOVALS_ON_CLOSE = 33;
+const REMOVAL_MAX_ID = 64;
+const MSG_REMOVALS_REQUIRED = 'Campo obrigatório: Presenças a remover';
+const MSG_REMOVALS_INVALID = 'Presenças a remover: valor inválido';
+const MSG_REMOVALS_REPEATED = 'Presenças a remover: aluno repetido';
+const MSG_TOO_MANY_REMOVALS = `Não é possível remover mais de ${String(MAX_REMOVALS_ON_CLOSE)} presenças ao encerrar o evento. Decida ou remova a presença de alguns alunos primeiro.`;
+const MSG_EVENT_ALREADY_CLOSED = 'O evento já está encerrado.';
+const MSG_IN_PROGRESS_LIST_CHANGED =
+  'A lista de alunos com exame em andamento mudou. Confira de novo antes de encerrar.';
 
 /**
  * The mock does not compute eligibility (RN001–RN004 live in the backend). A student
@@ -537,6 +552,65 @@ function heldElsewhereMessage(held: ExamInProgress): string {
 function closingRefusalMessage(inProgress: number): string {
   const who = inProgress === 1 ? '1 aluno' : `${String(inProgress)} alunos`;
   return `Não é possível encerrar o evento com exames em andamento. Decida ou remova a presença de ${who} primeiro.`;
+}
+
+/** One item of `remove_attendance_of` (`AttendanceToRemove` in `domain/event_closing.py`). */
+interface MockRemoval {
+  student_id: string;
+  exam_id: string;
+}
+
+/** Like `_id`: a non-empty text of at most 64 characters, compared as sent (not trimmed). */
+function removalId(entry: Payload, field: string): string {
+  const value = entry[field];
+  if (typeof value !== 'string' || !value.trim() || lengthOf(value) > REMOVAL_MAX_ID) {
+    throw new MockValidationError(MSG_REMOVALS_INVALID);
+  }
+  return value;
+}
+
+/**
+ * Like `parse_removals` (#211), in its order: missing or null; not a list; more than 33 (before
+ * looking at any item); an item that is not an object, or with an invalid id; a repeated student.
+ */
+function parseRemovals(payload: Payload): MockRemoval[] {
+  const value: unknown = payload.remove_attendance_of;
+  if (value === null || value === undefined) throw new MockValidationError(MSG_REMOVALS_REQUIRED);
+  if (!Array.isArray(value)) throw new MockValidationError(MSG_REMOVALS_INVALID);
+  const entries: readonly unknown[] = value;
+  if (entries.length > MAX_REMOVALS_ON_CLOSE) {
+    throw new MockValidationError(MSG_TOO_MANY_REMOVALS);
+  }
+  const removals = entries.map((entry): MockRemoval => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new MockValidationError(MSG_REMOVALS_INVALID);
+    }
+    const item = entry as Payload;
+    return { student_id: removalId(item, 'student_id'), exam_id: removalId(item, 'exam_id') };
+  });
+  if (new Set(removals.map((removal) => removal.student_id)).size !== removals.length) {
+    throw new MockValidationError(MSG_REMOVALS_REPEATED);
+  }
+  return removals;
+}
+
+/**
+ * Like `exams_to_remove`: the exams in progress of the event, only when they are exactly the
+ * requested ones (the same students, each with the same exam id); `null` when the lists differ.
+ */
+function examsToRemove(db: MockDb, eventId: string, requested: readonly MockRemoval[]) {
+  const inProgress = new Map(
+    db.exams
+      .filter((exam) => exam.event_id === eventId && exam.status === 'IN_PROGRESS')
+      .map((exam) => [exam.student_id, exam]),
+  );
+  const chosen: Exam[] = [];
+  for (const item of requested) {
+    const exam = inProgress.get(item.student_id);
+    if (exam?.id !== item.exam_id) return null;
+    chosen.push(exam);
+  }
+  return chosen.length === inProgress.size ? chosen : null;
 }
 
 /** Like `utc_now_iso`: UTC to the second, `2026-11-03T12:00:00+00:00`. */
@@ -1136,17 +1210,64 @@ export function createHandlers({
       return new HttpResponse(null, { status: 204 });
     }),
 
+    // With `include=marked_count` (#211), each exam in progress brings the number of its marks
+    // (`null` in the decided ones); any other `include` (empty, repeated, another value) is a
+    // 400 before any read. Without it, the list as always.
     http.get(url('/events/:id/exams'), ({ request, params }) => {
       const claims = claimsFrom(request);
       if (!claims) return unauthorized();
       if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
+      const includes = new URL(request.url).searchParams.getAll('include');
+      // The HTTP API joins a repeated parameter with a comma.
+      const include = includes.length > 0 ? includes.join(',') : null;
+      if (include !== null && include !== INCLUDE_MARKED_COUNT) return badRequest(MSG_INCLUDE);
       const event = db.events.find((candidate) => candidate.id === params.id);
       if (!event) return errorResponse(404, MSG_EVENT_NOT_FOUND);
+      const markedCount = (exam: Exam) =>
+        exam.status === 'IN_PROGRESS'
+          ? db.answers.filter((answer) => answer.exam_id === exam.id).length
+          : null;
       const views = db.exams
         .filter((exam) => exam.event_id === event.id)
-        .map((exam) => examView(db, exam))
+        .map((exam) =>
+          include === null
+            ? examView(db, exam)
+            : { ...examView(db, exam), marked_count: markedCount(exam) },
+        )
         .sort(compareExamViews);
       return HttpResponse.json(views);
+    }),
+
+    // RN016 and RN020 (#211), in the order of the table in `backend/README.md` ("Encerrar
+    // removendo as presenças pendentes"): the event is closed and the attendance of each student
+    // of the list removed, all or nothing, only when the list is exactly the exams in progress.
+    // As in the removal of one attendance, the exams and their marks go away at once, and the
+    // students are free again (`exam_in_progress` comes from the exams).
+    http.post(url('/events/:id/close'), ({ request, params }) => {
+      const claims = claimsFrom(request);
+      if (!claims) return unauthorized();
+      if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
+      const index = db.events.findIndex((candidate) => candidate.id === params.id);
+      const existing = db.events[index];
+      if (!existing) return errorResponse(404, MSG_EVENT_NOT_FOUND);
+      return withValidation(async () => {
+        const payload = await readLimitedPayload(request);
+        if (payload === null) return errorResponse(413, MSG_BODY_TOO_LARGE);
+        const requested = parseRemovals(payload);
+        if (existing.status !== 'OPEN') return errorResponse(409, MSG_EVENT_ALREADY_CLOSED);
+        const exams = examsToRemove(db, existing.id, requested);
+        if (exams === null) return errorResponse(409, MSG_IN_PROGRESS_LIST_CHANGED);
+        const removed = new Set(exams.map((exam) => exam.id));
+        db.exams = db.exams.filter((exam) => !removed.has(exam.id));
+        db.answers = db.answers.filter((answer) => !removed.has(answer.exam_id));
+        for (const exam of exams) {
+          const item = db.students.find((candidate) => candidate.student.id === exam.student_id);
+          if (item) item.examCount = Math.max(0, item.examCount - 1);
+        }
+        const closed: ExamEvent = { ...existing, status: 'CLOSED', updated_at: utcNowIso() };
+        db.events[index] = closed;
+        return HttpResponse.json({ event: closed, removed_count: exams.length });
+      });
     }),
 
     // RN005, in the order of `confirm_attendance` in `handlers/exams.py`.

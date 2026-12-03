@@ -28,7 +28,7 @@ import {
   updateInputOf,
   type EventFormValues,
 } from './eventFormModel';
-import { statusChangeTexts } from './eventStatusChange';
+import { statusChangeNotice } from './eventStatusChange';
 import { ACTION_ATTRIBUTE, actionButton, actionKey } from './rowActions';
 
 const TITLE_ID = 'events-title';
@@ -55,8 +55,9 @@ interface StatusState {
 /**
  * § 6.5 events screen (examiners): the events from the most recent to the oldest, with create,
  * edit (name and status; a closed event may be reopened; the date never changes), "Encerrar" /
- * "Reabrir" (a confirmation of the status alone) and delete dialogs. RN016 is checked by the
- * API; its messages are shown as they come.
+ * "Reabrir" (a confirmation of the status alone; with exams in progress, the closing that removes
+ * their attendances, #211) and delete dialogs. RN016 is checked by the API; its messages are
+ * shown as they come.
  */
 export function EventsPage() {
   const events = useEvents();
@@ -193,8 +194,9 @@ export function EventsPage() {
     setChanging((current) => current && { ...current, opened: false });
   };
 
-  const statusChanged = (saved: ExamEvent) => {
-    setNotice(statusChangeTexts(saved.status).done);
+  /** "Evento encerrado." (with the attendances the closing removed, #211) or "… reaberto.". */
+  const statusChanged = (saved: ExamEvent, removedCount: number) => {
+    setNotice(statusChangeNotice(saved.status, removedCount));
     closeStatusChange();
   };
 

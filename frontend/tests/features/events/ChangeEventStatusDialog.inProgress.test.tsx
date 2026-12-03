@@ -1,9 +1,9 @@
 /**
  * The closing confirmation counts the exams in progress (§ 6.3, § 6.5, RN008a, RN016, #198),
- * beyond the regression tests of the card: the loading state, the focus on "Fechar" (§ 6.7), a
- * new count at each opening, a fresh read even when the exam day has the list cached, the count
- * of the opening kept while the dialog is open, and the 409s of the `PUT` (exams in progress:
- * only "Fechar"; "Tente de novo": a new try).
+ * beyond the regression tests of the card: the loading state, the focus on "Cancelar" beside
+ * "Encerrar mesmo assim" (#211, § 6.7), a new count at each opening, a fresh read even when the
+ * exam day has the list cached, the count of the opening kept while the dialog is open, and the
+ * 409s of the `PUT` (exams in progress: only "Fechar"; "Tente de novo": a new try).
  */
 import { focusManager } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
@@ -23,6 +23,7 @@ const REFUSAL =
 const QUESTION =
   'Encerrar o evento “Exame novembro/2026” (21/11/2026)? A presença e a marcação dos itens ficam bloqueadas. O evento pode ser reaberto depois.';
 const TRY_AGAIN = 'Outra alteração está em andamento. Tente de novo.';
+const CLOSE_ANYWAY = 'Encerrar mesmo assim';
 const OPEN_EXAMS_URL = `${EVENTS_URL}/${OPEN}/exams`;
 
 let db: MockDb;
@@ -86,26 +87,27 @@ describe('closing confirmation with exams in progress (#198)', () => {
     });
 
     held.release();
-    // The same button turns into "Fechar" and keeps the focus (§ 6.7).
+    // The same "Cancelar" keeps the focus, and "Encerrar mesmo assim" comes beside it (#211).
     await waitFor(() => {
       expect(dialog).toHaveTextContent(REFUSAL);
     });
-    expect(cancel).toHaveTextContent('Fechar');
+    expect(cancel).toHaveTextContent('Cancelar');
     expect(cancel).toHaveFocus();
+    expect(within(dialog).getByRole('button', { name: CLOSE_ANYWAY })).toBeEnabled();
     expect(within(dialog).queryByRole('status')).toBeNull();
   });
 
-  it('rn016 with exams in progress the focus starts on "Fechar", and Esc closes', async () => {
+  it('rn016 with exams in progress the focus starts on "Cancelar", beside "Encerrar mesmo assim", and Esc closes', async () => {
     const { user, dialog, trigger } = await openClose('/eventos');
     await waitFor(() => {
       expect(dialog).toHaveTextContent(REFUSAL);
     });
-    const close = within(dialog)
-      .getAllByRole('button', { name: 'Fechar' })
-      .find((button) => button.textContent.trim() === 'Fechar');
+    const cancel = within(dialog).getByRole('button', { name: 'Cancelar' });
     await waitFor(() => {
-      expect(close).toHaveFocus();
+      expect(cancel).toHaveFocus();
     });
+    expect(within(dialog).getByRole('button', { name: CLOSE_ANYWAY })).toBeEnabled();
+    expect(within(dialog).queryByRole('button', { name: 'Encerrar' })).toBeNull();
     expect(within(dialog).getByRole('alert')).toHaveTextContent(REFUSAL);
     expect(dialog).not.toHaveTextContent(QUESTION);
 
@@ -152,7 +154,7 @@ describe('closing confirmation with exams in progress (#198)', () => {
     expect(dialog).toHaveTextContent(QUESTION);
     expect(dialog).not.toHaveTextContent(REFUSAL);
   });
-  it('rn016 the count of the opening stays while the dialog is open: no new read, still only "Fechar"', async () => {
+  it('rn016 the count of the opening stays while the dialog is open: no new read, still "Cancelar" and "Encerrar mesmo assim"', async () => {
     const reads: string[] = [];
     server.use(
       http.get(OPEN_EXAMS_URL, ({ request }) => {
@@ -164,9 +166,9 @@ describe('closing confirmation with exams in progress (#198)', () => {
     await waitFor(() => {
       expect(dialog).toHaveTextContent(REFUSAL);
     });
-    const close = visibleClose(dialog);
+    const cancel = within(dialog).getByRole('button', { name: 'Cancelar' });
     await waitFor(() => {
-      expect(close).toHaveFocus();
+      expect(cancel).toHaveFocus();
     });
     expect(reads).toHaveLength(1);
 
@@ -177,7 +179,8 @@ describe('closing confirmation with exams in progress (#198)', () => {
     expect(reads, 'a janela não relê os exames enquanto está aberta').toHaveLength(1);
     expect(dialog).toHaveTextContent(REFUSAL);
     expect(within(dialog).queryByRole('button', { name: 'Encerrar' })).toBeNull();
-    expect(close).toHaveFocus();
+    expect(within(dialog).getByRole('button', { name: CLOSE_ANYWAY })).toBeEnabled();
+    expect(cancel).toHaveFocus();
   });
 
   it('rn016 the 409 of exams in progress after a count of 0: the API message, only "Fechar", with the focus', async () => {

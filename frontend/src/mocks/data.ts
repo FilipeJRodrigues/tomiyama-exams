@@ -607,7 +607,23 @@ export interface MockDbOptions {
    * the sensei so the whole decision can be tried. `null`: no sensei.
    */
   senseiId?: string | null;
+  /**
+   * A second exam in progress in the open event (Carla's, without marks), beside Helena's (with
+   * marks): the browser simulated mode shows the closing that removes them (#211). Off in the
+   * tests, which count on Helena's as the only one.
+   */
+  closingDemo?: boolean;
 }
+
+/** Carla's exam in progress in the open event (`closingDemo`): no mark yet. */
+const closingDemoExam: Exam = exam(
+  MOCK_EVENT_IDS.open,
+  '7d0c6a52-1f0e-4f9b-9a51-0a1b2c3d4e03',
+  'Verde',
+  'STRIPE',
+  'IN_PROGRESS',
+  ['Laranja', '2025-09-10', 0],
+);
 
 function copy(item: MockStudent): MockStudent {
   return {
@@ -620,11 +636,20 @@ function copy(item: MockStudent): MockStudent {
 export function createMockDb({
   includeShowcase = false,
   senseiId = 'mock-examiner-2',
+  closingDemo = false,
 }: MockDbOptions = {}): MockDb {
-  const students = includeShowcase
-    ? [...initialMockStudents, ...showcaseMockStudents]
-    : initialMockStudents;
-  const exams = includeShowcase ? [...initialMockExams, ...showcaseMockExams] : initialMockExams;
+  const students = (
+    includeShowcase ? [...initialMockStudents, ...showcaseMockStudents] : initialMockStudents
+  ).map((item) =>
+    closingDemo && item.student.id === closingDemoExam.student_id
+      ? withExams(item, item.examCount + 1)
+      : item,
+  );
+  const exams = [
+    ...initialMockExams,
+    ...(includeShowcase ? showcaseMockExams : []),
+    ...(closingDemo ? [closingDemoExam] : []),
+  ];
   return {
     settings: {
       academy_name: 'Academia Simulada de Judô',

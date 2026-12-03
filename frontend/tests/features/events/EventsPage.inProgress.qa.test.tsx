@@ -1,7 +1,8 @@
 /**
  * QA #198 (etapa 2): encerrar evento com exames em andamento pela tela de Eventos (§ 6.5, RN016),
  * casos além da suíte: o seletor "Situação" do formulário de edição (o 409 da API aparece no
- * formulário, como diz o `STATUS_HELP`) e a janela de encerrar no celular (§ 6.7).
+ * formulário, como diz o `STATUS_HELP`) e a janela de encerrar no celular (§ 6.7), que desde o
+ * #211 oferece "Encerrar mesmo assim".
  */
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -46,7 +47,7 @@ describe('QA #198: encerrar com exames em andamento na tela de Eventos (§ 6.5, 
     expect(db.events.find((event) => event.id === OPEN)?.status).toBe('OPEN');
   });
 
-  it('rn016 a 320 px: a janela em tela cheia mostra o aviso e só "Fechar", com o foco', async () => {
+  it('rn016 a 320 px: a janela em tela cheia mostra o aviso, "Cancelar" com o foco e "Encerrar mesmo assim"', async () => {
     setViewportWidth(320);
     const { user } = await renderApp({ route: '/eventos', signedInAs: 'examiner' });
     const list = await screen.findByRole('list', { name: 'Eventos' });
@@ -55,12 +56,11 @@ describe('QA #198: encerrar com exames em andamento na tela de Eventos (§ 6.5, 
 
     expect(dialog).toHaveAttribute('data-full-screen', 'true');
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(REFUSAL_ONE);
-    const close = within(dialog)
-      .getAllByRole('button', { name: 'Fechar' })
-      .find((button) => button.textContent.trim() === 'Fechar');
+    const cancel = within(dialog).getByRole('button', { name: 'Cancelar' });
     await waitFor(() => {
-      expect(close).toHaveFocus();
+      expect(cancel).toHaveFocus();
     });
+    expect(within(dialog).getByRole('button', { name: 'Encerrar mesmo assim' })).toBeEnabled();
     expect(within(dialog).queryByRole('button', { name: 'Encerrar' })).toBeNull();
   });
 });
