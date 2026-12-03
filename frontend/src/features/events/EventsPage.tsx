@@ -82,6 +82,12 @@ export function EventsPage() {
   const createdId = useRef<string | null>(null);
   /** Last row button with the focus, to find it again after a change of layout. */
   const lastAction = useRef<string | null>(null);
+  /**
+   * The element of the list with the focus (a row button, the table region), or `null` once
+   * the focus left the list. An element taken off the screen fires no blur that reaches React,
+   * so it stays here, out of the document: the list took the focus away with it.
+   */
+  const listFocus = useRef<Element | null>(null);
   /** Each dialog's lock: also held while it closes after a request that worked (#88). */
   const editorLock = useSendLock();
   const deleteLock = useSendLock();
@@ -94,9 +100,28 @@ export function EventsPage() {
     if (lastAction.current) focusIfLost(actionButton(lastAction.current));
   }, [isMobile]);
 
-  const rememberAction = (event: FocusEvent<HTMLDivElement>) => {
+  // The list changed (a reload, an event deleted elsewhere, the 404 of a read that arrived after
+  // its dialog closed, #211) or its layout did, and the element with the focus left the screen:
+  // the focus fell on the page and goes to the title (§ 6.7). After the effect above, which
+  // gives a row button its focus back in the other layout. A focus the examiner put elsewhere
+  // stays (`focusIfLost`).
+  useEffect(() => {
+    const focused = listFocus.current;
+    if (focused === null || focused.isConnected) return;
+    listFocus.current = null;
+    focusIfLost(titleRef.current);
+  }, [events.data, isMobile]);
+
+  const listFocused = (event: FocusEvent<HTMLDivElement>) => {
+    listFocus.current = event.target;
     const key = event.target.getAttribute(ACTION_ATTRIBUTE);
     if (key) lastAction.current = key;
+  };
+
+  /** The focus went to a dialog, another control or out of the window: not the list's now. */
+  const listBlurred = (event: FocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget;
+    if (!(next instanceof Node && event.currentTarget.contains(next))) listFocus.current = null;
   };
 
   const openEditor = (event: ExamEvent | null) => {
@@ -236,7 +261,7 @@ export function EventsPage() {
     const items = [...events.data].sort(compareEvents);
     const List = isMobile ? EventsCards : EventsTable;
     content = (
-      <Stack gap="sm" onFocus={rememberAction}>
+      <Stack gap="sm" onFocus={listFocused} onBlur={listBlurred}>
         <List
           events={items}
           labelledBy={TITLE_ID}
