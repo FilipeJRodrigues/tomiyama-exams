@@ -212,6 +212,22 @@ describe('simulated /requirements by profile', () => {
     expect(await listRequirements(api, { ...copying, belt_id: BRANCA_CINZA.id })).toHaveLength(6);
   });
 
+  it('a blank profile_id (spaces) is the main one, as find_profile reads it; any other is compared exactly', async () => {
+    const api = await apiAs('examiner');
+    const main = await listRequirements(api, { belt_id: MARROM.id });
+    for (const blank of [' ', '   ', '	']) {
+      const read = await api.get<{ id: string }[]>('/requirements', {
+        belt_id: MARROM.id,
+        profile_id: blank,
+      });
+      expect(read.map((item) => item.id)).toEqual(main.map((item) => item.id));
+    }
+    const padded = await failure(
+      listRequirements(api, { belt_id: MARROM.id, profile_id: ` ${MOCK_PROFILE_IDS.ready}` }),
+    );
+    expect([padded.status, padded.message]).toEqual([404, 'Perfil de requisitos não encontrado']);
+  });
+
   it('a profile that does not exist is a 404, after the 400 of the kind', async () => {
     const api = await apiAs('examiner');
     const missing = await failure(listRequirements(api, { profile_id: 'nenhum' }));
@@ -291,6 +307,28 @@ describe('simulated /requirements by profile', () => {
     expect([missing.status, missing.message]).toEqual([404, 'Perfil de requisitos não encontrado']);
     const field = await failure(createRequirement(examiner, { ...NEW_ITEM, category: '' }));
     expect([field.status, field.message]).toEqual([400, 'Campo obrigatório: Categoria']);
+  });
+
+  it('an item whose profile no longer exists: the PUT and the DELETE answer 404 of the profile and write nothing', async () => {
+    db.requirementProfiles = db.requirementProfiles.filter(
+      (profile) => profile.id !== MOCK_PROFILE_IDS.ready,
+    );
+    const before = db.requirements.find((item) => item.id === READY_ITEM);
+    expect(before).toBeDefined();
+    const api = await apiAs('master');
+
+    // Like `update_requirement`: the 404 of the item, then the 400 of the body, then the profile.
+    const unknown = await failure(updateRequirement(api, 'nenhum', NEW_ITEM));
+    expect([unknown.status, unknown.message]).toEqual([404, 'Requisito não encontrado']);
+    const field = await failure(updateRequirement(api, READY_ITEM, { ...NEW_ITEM, category: '' }));
+    expect([field.status, field.message]).toEqual([400, 'Campo obrigatório: Categoria']);
+    const edit = await failure(updateRequirement(api, READY_ITEM, NEW_ITEM));
+    expect([edit.status, edit.message]).toEqual([404, 'Perfil de requisitos não encontrado']);
+
+    // Like `delete_requirement`: the 404 of the item, then the profile.
+    const removal = await failure(deleteRequirement(api, READY_ITEM));
+    expect([removal.status, removal.message]).toEqual([404, 'Perfil de requisitos não encontrado']);
+    expect(db.requirements.find((item) => item.id === READY_ITEM)).toEqual(before);
   });
 
   it('the PUT never moves an item to another profile (400), resending its own is accepted', async () => {

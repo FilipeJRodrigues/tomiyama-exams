@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 
+import { forgetReadyProfiles } from '../api/readyProfiles';
 import { forgetRecentWrites } from '../api/recentWrites';
 import { AuthContext, type AuthContextValue, type AuthStatus } from './context';
 import type { AuthService, AuthUser, SignInInput } from './types';
@@ -65,6 +66,7 @@ export function AuthProvider({ service, children }: Props) {
       // next user of this browser never sees the previous one's students (LGPD).
       queryClient.clear();
       forgetRecentWrites(queryClient);
+      forgetReadyProfiles(queryClient);
       setUser(null);
       setStatus('signedOut');
     }

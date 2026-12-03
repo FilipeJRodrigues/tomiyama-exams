@@ -2,7 +2,8 @@
  * The cache of the requirement profiles and of the lists by profile (#144, RN017): each
  * profile has its own lists (the main one keeps the key it had before the profiles), a write in
  * one profile never enters another's list, the reread of a profile replaces it in the list of
- * profiles, the end of a copy reloads its lists, and a 404 takes the profile out.
+ * profiles, the end of a copy reloads its lists, a late answer never takes a profile seen ready
+ * back to `COPYING` (until the end of the session), and a 404 takes the profile out.
  */
 import { QueryClient, hashKey } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
@@ -17,14 +18,17 @@ import {
   useRequirementProfiles,
   useRequirements,
 } from '../../../src/api/queries';
-import type { RequirementProfile } from '../../../src/api/types';
+import { settleProfileRead } from '../../../src/api/readyProfiles';
+import { MAIN_PROFILE, type RequirementProfile } from '../../../src/api/types';
 import { AppProviders } from '../../../src/app/AppProviders';
 import { createMockAuth } from '../../../src/auth/mockAuth';
 import { MOCK_MASTER_EMAIL } from '../../../src/auth/mockConstants';
+import { useAuth } from '../../../src/auth/useAuth';
 import {
   MOCK_PROFILE_IDS,
   createMockDb,
   mockBelts,
+  mockCopyOf,
   mockRequirements,
   type MockDb,
 } from '../../../src/mocks/data';
@@ -60,6 +64,69 @@ async function wrapperFor(queryClient: QueryClient) {
 
 function cachedProfiles(queryClient: QueryClient): RequirementProfile[] | undefined {
   return queryClient.getQueryData<RequirementProfile[]>(queryKeys.requirementProfiles);
+}
+
+function cachedSummer(queryClient: QueryClient): RequirementProfile | undefined {
+  return cachedProfiles(queryClient)?.find((profile) => profile.id === MOCK_PROFILE_IDS.copying);
+}
+
+/** The background copy of "Perfil de verão" ends on the server: every item, and READY. */
+function finishCopy() {
+  const id = MOCK_PROFILE_IDS.copying;
+  const present = new Set(db.requirements.filter((i) => i.profile_id === id).map((i) => i.id));
+  for (const item of mockRequirements) {
+    const copy = mockCopyOf(item, id);
+    if (!present.has(copy.id)) db.requirements.push(copy);
+  }
+  const profile = db.requirementProfiles.find((item) => item.id === id);
+  if (!profile) throw new Error('sem o perfil de verão');
+  Object.assign(profile, { status: 'READY', copied_items: mockRequirements.length });
+}
+
+/**
+ * Holds the answers of `path` (read on the server when asked, let go by `open()`); `reached`
+ * resolves once the server has read them.
+ */
+function holdAnswers(path: string) {
+  let open: () => void = () => undefined;
+  let reach: () => void = () => undefined;
+  const closed = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const reached = new Promise<void>((resolve) => {
+    reach = resolve;
+  });
+  server.use(
+    http.get(`${TEST_API_URL}${path}`, async ({ params }) => {
+      const id = typeof params.id === 'string' ? params.id : null;
+      // As the server reads it now: one profile, or the list (the main one first, then by name).
+      const answer = id
+        ? { ...db.requirementProfiles.find((profile) => profile.id === id) }
+        : [
+            MAIN_PROFILE,
+            ...db.requirementProfiles
+              .map((profile) => ({ ...profile }))
+              .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
+          ];
+      reach();
+      await closed;
+      return HttpResponse.json(answer);
+    }),
+  );
+  return { open, reached };
+}
+
+/** Every `GET /requirements` of "Perfil de verão", letting the mock answer. */
+function recordListReads(): string[] {
+  const reads: string[] = [];
+  server.use(
+    http.get(`${TEST_API_URL}/requirements`, ({ request }) => {
+      const asked = new URL(request.url).searchParams.get('profile_id');
+      if (asked === MOCK_PROFILE_IDS.copying) reads.push(request.url);
+      return undefined;
+    }),
+  );
+  return reads;
 }
 
 describe('cache of the requirement profiles (#144)', () => {
@@ -161,6 +228,112 @@ describe('cache of the requirement profiles (#144)', () => {
     await waitFor(() => {
       expect(result.current.marrom.data).toHaveLength(7);
     });
+  });
+
+  it('rn017 a reread read before the end of the copy never takes back the ready profile of the list', async () => {
+    const queryClient = newQueryClient();
+    const wrapper = await wrapperFor(queryClient);
+    const listed = recordListReads();
+    const { result, rerender } = renderHook(
+      ({ reread }: { reread: boolean }) => ({
+        profiles: useRequirementProfiles(),
+        marrom: useRequirements({ profile_id: MOCK_PROFILE_IDS.copying, belt_id: MARROM }),
+        reread: useRequirementProfileReread(MOCK_PROFILE_IDS.copying, reread),
+      }),
+      { wrapper, initialProps: { reread: false } },
+    );
+    await waitFor(() => {
+      expect(result.current.marrom.data).toEqual([]);
+    });
+    rerender({ reread: true });
+
+    // The reread is read on the server while the copy goes on; then the copy ends, and the list
+    // of profiles says READY (and reloads the items of the profile, now whole).
+    const held = holdAnswers('/requirement-profiles/:id');
+    const late = queryClient.refetchQueries({
+      queryKey: queryKeys.requirementProfile(MOCK_PROFILE_IDS.copying),
+    });
+    await held.reached;
+    finishCopy();
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: queryKeys.requirementProfiles });
+    });
+    expect(cachedSummer(queryClient)?.status).toBe('READY');
+    await waitFor(() => {
+      expect(result.current.marrom.data).toHaveLength(7);
+    });
+    const reloads = listed.length;
+
+    // The late reread lands: the profile stays ready, its items are not read again.
+    held.open();
+    await act(async () => {
+      await late;
+    });
+    expect(cachedSummer(queryClient)).toMatchObject({ status: 'READY', copied_items: 22 });
+    expect(
+      queryClient.getQueryData<RequirementProfile>(
+        queryKeys.requirementProfile(MOCK_PROFILE_IDS.copying),
+      )?.status,
+    ).toBe('READY');
+    await waitFor(() => {
+      expect(result.current.reread.data?.status).toBe('READY');
+    });
+    expect(listed).toHaveLength(reloads);
+  });
+
+  it('rn017 a late list never takes back the profile the reread showed ready', async () => {
+    const queryClient = newQueryClient();
+    const wrapper = await wrapperFor(queryClient);
+    const { rerender } = renderHook(
+      ({ reread }: { reread: boolean }) => ({
+        profiles: useRequirementProfiles(),
+        reread: useRequirementProfileReread(MOCK_PROFILE_IDS.copying, reread),
+      }),
+      { wrapper, initialProps: { reread: false } },
+    );
+    await waitFor(() => {
+      expect(cachedSummer(queryClient)?.status).toBe('COPYING');
+    });
+    rerender({ reread: true });
+
+    // The list is read on the server while the copy goes on (another profile renamed meanwhile);
+    // then the copy ends, and the reread says READY.
+    const sensei = db.requirementProfiles.find((item) => item.id === MOCK_PROFILE_IDS.ready)!;
+    sensei.name = 'Perfil do Sensei 2027';
+    const held = holdAnswers('/requirement-profiles');
+    const late = queryClient.refetchQueries({ queryKey: queryKeys.requirementProfiles });
+    await held.reached;
+    finishCopy();
+    await act(async () => {
+      await queryClient.refetchQueries({
+        queryKey: queryKeys.requirementProfile(MOCK_PROFILE_IDS.copying),
+      });
+    });
+    expect(cachedSummer(queryClient)?.status).toBe('READY');
+
+    // The late list lands: the profile stays ready; the rest of the list goes in as read.
+    held.open();
+    await act(async () => {
+      await late;
+    });
+    expect(cachedProfiles(queryClient)?.map((profile) => [profile.name, profile.status])).toEqual([
+      ['Principal', 'READY'],
+      ['Perfil de verão', 'READY'],
+      ['Perfil do Sensei 2027', 'READY'],
+    ]);
+  });
+
+  it('the end of the session forgets the profiles seen ready', async () => {
+    const queryClient = newQueryClient();
+    const wrapper = await wrapperFor(queryClient);
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    const summer = db.requirementProfiles.find((item) => item.id === MOCK_PROFILE_IDS.copying)!;
+    settleProfileRead(queryClient, { ...summer, status: 'READY' }, undefined);
+    expect(settleProfileRead(queryClient, summer, undefined).status).toBe('READY');
+    await act(async () => {
+      await result.current.signOut();
+    });
+    expect(settleProfileRead(queryClient, summer, undefined).status).toBe('COPYING');
   });
 
   it('a 404 of a profile list or reread takes the profile out of the list of profiles', async () => {

@@ -1560,7 +1560,9 @@ export function createHandlers({
       const kind =
         kindParam === null ? null : REQUIREMENT_KINDS.find((candidate) => candidate === kindParam);
       if (kind === undefined) return badRequest(MSG_KIND_FILTER);
-      const profileId = params.get('profile_id') || MAIN_PROFILE_ID;
+      // Like `find_profile`: absent or blank is the main one; any other id is compared exactly.
+      const asked = params.get('profile_id');
+      const profileId = asked === null || asked.trim() === '' ? MAIN_PROFILE_ID : asked;
       if (!findProfile(db, profileId)) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
       const beltId = params.get('belt_id');
       if (beltId && !db.belts.some((belt) => belt.id === beltId)) {
@@ -1604,7 +1606,8 @@ export function createHandlers({
     }),
 
     // Like `update_requirement`: 404 of the item, 400 of the body (a different `profile_id`
-    // included), then the 403 and the 409s of its profile, then the RN017 lock.
+    // included), 404 of its profile when it no longer exists, then the 403 and the 409s of the
+    // profile, then the RN017 lock.
     http.put(url('/requirements/:id'), ({ request, params }) => {
       const claims = claimsFrom(request);
       if (!claims) return unauthorized();
@@ -1626,7 +1629,8 @@ export function createHandlers({
           profileId,
         );
         const profile = findProfile(db, profileId);
-        const refusal = profile && itemWriteRefusal(profile, claims);
+        if (!profile) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
+        const refusal = itemWriteRefusal(profile, claims);
         if (refusal) return refusal;
         // RN017: the belt and the kind are locked once an exam has an answer for the item.
         const moved = updated.belt_id !== existing.belt_id || updated.kind !== existing.kind;
@@ -1638,6 +1642,8 @@ export function createHandlers({
       });
     }),
 
+    // Like `delete_requirement`: 404 of the item, 404 of its profile when it no longer exists,
+    // then the 403 and the 409s of the profile, then the 409 of the answers.
     http.delete(url('/requirements/:id'), ({ request, params }) => {
       const claims = claimsFrom(request);
       if (!claims) return unauthorized();
@@ -1645,7 +1651,8 @@ export function createHandlers({
       const existing = db.requirements.find((item) => item.id === params.id);
       if (!existing) return errorResponse(404, MSG_REQUIREMENT_NOT_FOUND);
       const profile = findProfile(db, profileOf(existing));
-      const refusal = profile && itemWriteRefusal(profile, claims);
+      if (!profile) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
+      const refusal = itemWriteRefusal(profile, claims);
       if (refusal) return refusal;
       if (hasAnswers(db, existing.id)) return errorResponse(409, MSG_REQUIREMENT_HAS_ANSWERS);
       db.requirements = db.requirements.filter((item) => item.id !== existing.id);

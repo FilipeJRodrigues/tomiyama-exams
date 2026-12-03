@@ -86,7 +86,17 @@ function windowRefocus() {
   });
 }
 
-/** The fake clock of the reread moves: only `setInterval`, the rest of the time stays real. */
+/**
+ * The clock of the reread, moved only by `passTime`: the intervals and `Date`, which tells how old
+ * the profile on the screen is (shown again after more than 5 s, it is read again at once). The
+ * rest of the time (the answers, the transitions) stays real, so a slow machine never makes a
+ * reread come before the test says so.
+ */
+function holdClock() {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+}
+
+/** The held clock moves (`holdClock`). */
 function passTime(ms: number) {
   act(() => {
     vi.advanceTimersByTime(ms);
@@ -359,7 +369,7 @@ describe('requirement profiles on the requirements screen (§ 6.5, #144)', () =>
 
   describe('a copy going on', () => {
     it('rn017 shows "Copiando… (N de M)", read only, reads the profile again every 5 s and reloads the list when it ends', async () => {
-      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      holdClock();
       const reads = recordProfileReads();
       const { user } = await openRequirements('examiner');
       await choose(user, 'Perfil de verão (copiando)');
@@ -412,7 +422,7 @@ describe('requirement profiles on the requirements screen (§ 6.5, #144)', () =>
     });
 
     it('stops reading the profile again when another profile is chosen or the screen goes', async () => {
-      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      holdClock();
       const reads = recordProfileReads();
       const { user, router } = await openRequirements('examiner');
       await choose(user, 'Perfil de verão (copiando)');
@@ -422,17 +432,21 @@ describe('requirement profiles on the requirements screen (§ 6.5, #144)', () =>
       passTime(20000);
       expect(reads).toEqual([]);
 
+      // Chosen again 20 s later: the progress on the screen is old, so it is read again at once.
       await choose(user, 'Perfil de verão (copiando)');
-      await within(profileState()).findByText(`Copiando… (8 de ${TOTAL})`);
+      expect(
+        await within(profileState()).findByText(`Copiando… (16 de ${TOTAL})`),
+      ).toBeInTheDocument();
+      expect(reads).toEqual([MOCK_PROFILE_IDS.copying]);
       await act(async () => {
         await router.navigate('/eventos');
       });
       passTime(20000);
-      expect(reads).toEqual([]);
+      expect(reads).toEqual([MOCK_PROFILE_IDS.copying]);
     });
 
     it('rn017 a stalled copy shows "Cópia parada", read only, and is not read again', async () => {
-      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      holdClock();
       stored(MOCK_PROFILE_IDS.copying).copy_stalled = true;
       const reads = recordProfileReads();
       const { user } = await openRequirements('master');
@@ -524,7 +538,7 @@ describe('requirement profiles on the requirements screen (§ 6.5, #144)', () =>
     });
 
     it('rn017 the 404 of its reread while it copies: back to the main profile, with the message', async () => {
-      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      holdClock();
       const { user } = await openRequirements('master');
       await choose(user, 'Perfil de verão (copiando)');
       await within(profileState()).findByText(`Copiando… (8 de ${TOTAL})`);
@@ -563,16 +577,34 @@ describe('requirement profiles on the requirements screen (§ 6.5, #144)', () =>
       const { user } = await openRequirements('examiner');
       await choose(user, 'Perfil do Sensei');
       await screen.findByRole('button', { name: 'Novo requisito' });
-      // Only its items answer 404; the list of profiles still has it.
+      // Only its items answer 404; the list of profiles still has it. Its reload after the 404 is
+      // held until the screen went back to the main one, so it lands late (with a mock answering
+      // at once, it could land before the screen draws the profile gone).
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
       server.use(
         http.get(`${TEST_API_URL}/requirements`, ({ request }) =>
           new URL(request.url).searchParams.get('profile_id') === MOCK_PROFILE_IDS.ready
             ? HttpResponse.json({ message: 'Perfil de requisitos não encontrado' }, { status: 404 })
             : undefined,
         ),
+        http.get(PROFILES_URL, async () => {
+          await held;
+          return undefined;
+        }),
       );
       await user.selectOptions(beltFilter(), 'Roxa');
-      await screen.findByRole('alert');
+      await waitFor(() => {
+        expect(profileSelect()).toHaveValue('main');
+      });
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'O perfil escolhido pode ter sido excluído. A lista mostra agora o perfil principal.',
+      );
+      expect(profileOptions()).not.toContain('Perfil do Sensei');
+
+      release();
       await waitFor(() => {
         expect(profileOptions()).toContain('Perfil do Sensei');
       });
@@ -595,7 +627,38 @@ describe('requirement profiles on the requirements screen (§ 6.5, #144)', () =>
       });
     });
 
+    it('a notice about the profile that went away leaves with it; a focus on its close button goes to the title', async () => {
+      const { user } = await openRequirements('examiner');
+      await choose(user, 'Perfil do Sensei');
+      await user.click(await screen.findByRole('button', { name: `Editar ${BRANCA_CINZA_FIRST}` }));
+      const dialog = await screen.findByRole('dialog', { name: 'Editar requisito' });
+      await user.click(within(dialog).getByRole('button', { name: 'Salvar' }));
+      const notice = (await screen.findByText('Requisito salvo.')).closest<HTMLElement>(
+        '[role="status"]',
+      );
+      if (!notice) throw new Error('sem o aviso');
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+      act(() => {
+        within(notice).getByRole('button', { name: 'Fechar aviso' }).focus();
+      });
+
+      deleteProfile(MOCK_PROFILE_IDS.ready);
+      windowRefocus();
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Perfil de requisitos não encontrado',
+      );
+      expect(profileSelect()).toHaveValue('main');
+      // The main profile is on the screen now: nothing was saved there.
+      expect(screen.queryByText('Requisito salvo.')).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(title()).toHaveFocus();
+      });
+    });
+
     it('choosing another profile takes the notice away', async () => {
+      holdClock();
       const { user } = await openRequirements('examiner');
       await choose(user, 'Perfil do Sensei');
       await screen.findByRole('button', { name: 'Novo requisito' });

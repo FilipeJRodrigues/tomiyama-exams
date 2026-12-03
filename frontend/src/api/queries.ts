@@ -13,6 +13,7 @@ import { useState } from 'react';
 
 import { ApiError, NETWORK_ERROR_STATUS, type ApiClient } from './client';
 import { useApi } from './context';
+import { settleProfileRead, settleProfileReads } from './readyProfiles';
 import { compareEvents, overlayRecentEventWrites, recordEventWrite } from './recentEventWrites';
 import {
   compareRequirements,
@@ -1310,13 +1311,18 @@ function isProfileRequirementsKey(key: readonly unknown[], profileId: string): b
   return profileIdOf(key[1] ?? {}) === profileId;
 }
 
+/** The cached list of profiles, where the screen reads them. */
+function cachedProfiles(queryClient: QueryClient): RequirementProfile[] | undefined {
+  return queryClient.getQueryData<RequirementProfile[]>(queryKeys.requirementProfiles);
+}
+
 /**
  * Profiles read again (the list or one of them), compared with the cached list they are about to
  * replace: the lists of a profile whose copy was going on and no longer is reload, now complete
  * (a profile in copy lists only what was already copied).
  */
 function reloadEndedCopies(queryClient: QueryClient, read: readonly RequirementProfile[]): void {
-  const cached = queryClient.getQueryData<RequirementProfile[]>(queryKeys.requirementProfiles);
+  const cached = cachedProfiles(queryClient);
   for (const profile of read) {
     const before = cached?.find((item) => item.id === profile.id);
     if (before?.status !== 'COPYING' || profile.status === 'COPYING') continue;
@@ -1362,7 +1368,8 @@ function reloadProfilesOnRefusal(
 
 /**
  * `GET /requirement-profiles` (§ 6.5, #144), in the order of the API: the main profile first,
- * then by name. A profile whose copy ended since the cached list reloads its items.
+ * then by name. A profile whose copy ended since the cached list reloads its items. A late list
+ * never takes a profile seen ready back to `COPYING` (`readyProfiles`).
  */
 export function useRequirementProfiles() {
   const api = useApi();
@@ -1370,7 +1377,8 @@ export function useRequirementProfiles() {
   return useQuery({
     queryKey: queryKeys.requirementProfiles,
     queryFn: async () => {
-      const read = await listRequirementProfiles(api);
+      const listed = await listRequirementProfiles(api);
+      const read = settleProfileReads(queryClient, listed, cachedProfiles(queryClient));
       reloadEndedCopies(queryClient, read);
       return read;
     },
@@ -1382,7 +1390,8 @@ export function useRequirementProfiles() {
  * #144), from one interval after the list that showed it; never while the tab is hidden, and
  * no more once the screen goes or shows another profile. Each answer takes the profile's place
  * in the cached list, where the screen reads it; the end of the copy reloads its items, and a
- * 404 takes it out of the list.
+ * 404 takes it out of the list. A late answer never takes a profile seen ready (by the list,
+ * meanwhile) back to `COPYING` (`readyProfiles`).
  */
 export function useRequirementProfileReread(id: string, enabled: boolean) {
   const api = useApi();
@@ -1391,7 +1400,8 @@ export function useRequirementProfileReread(id: string, enabled: boolean) {
     queryKey: queryKeys.requirementProfile(id),
     queryFn: async () => {
       try {
-        const read = await getRequirementProfile(api, id);
+        const answer = await getRequirementProfile(api, id);
+        const read = settleProfileRead(queryClient, answer, cachedProfiles(queryClient));
         reloadEndedCopies(queryClient, [read]);
         queryClient.setQueryData<RequirementProfile[]>(queryKeys.requirementProfiles, (list) =>
           list?.map((profile) => (profile.id === id ? read : profile)),
@@ -1406,10 +1416,7 @@ export function useRequirementProfileReread(id: string, enabled: boolean) {
     refetchInterval: enabled ? PROFILE_REREAD_MS : false,
     // The profile as the list showed it, as old as the list: the first reread comes one
     // interval after it, not at once.
-    initialData: () =>
-      queryClient
-        .getQueryData<RequirementProfile[]>(queryKeys.requirementProfiles)
-        ?.find((profile) => profile.id === id),
+    initialData: () => cachedProfiles(queryClient)?.find((profile) => profile.id === id),
     initialDataUpdatedAt: () =>
       queryClient.getQueryState(queryKeys.requirementProfiles)?.dataUpdatedAt,
     staleTime: PROFILE_REREAD_MS,

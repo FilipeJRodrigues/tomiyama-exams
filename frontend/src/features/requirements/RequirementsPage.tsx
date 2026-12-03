@@ -133,6 +133,8 @@ export function RequirementsPage() {
   const [chosenProfileId, setChosenProfileId] = useState<string>(MAIN_PROFILE_ID);
   /** The chosen profile went away: the notice, until another profile is chosen or it closes. */
   const [profileGone, setProfileGone] = useState(false);
+  /** What was just done on the profile shown ("Requisito criado.", the end of its copy). */
+  const [notice, setNotice] = useState<string | null>(null);
   const [chosenBeltId, setChosenBeltId] = useState<string | null>(null);
   const [kind, setKind] = useState<RequirementKind | null>(null);
   const beltId = chosenBeltId ?? (belts.data ? defaultBeltId(belts.data) : undefined);
@@ -144,8 +146,9 @@ export function RequirementsPage() {
   // The chosen profile is no longer among the profiles: another examiner deleted it (a 404 of
   // its list or of its reread takes it out, see `useRequirements`). The screen goes back to the
   // main one for good, with the notice: a late list that still has it does not bring it back.
-  // (Profiles not there at all, as while they load again after the cache was emptied, are not
-  // proof of anything: the main one is shown meanwhile.)
+  // A notice about that profile ("Requisito criado.", the end of its copy) goes with it: the
+  // screen shows the main one now. (Profiles not there at all, as while they load again after
+  // the cache was emptied, are not proof of anything: the main one is shown meanwhile.)
   if (
     profiles.data !== undefined &&
     chosenProfile === undefined &&
@@ -153,6 +156,7 @@ export function RequirementsPage() {
   ) {
     setChosenProfileId(MAIN_PROFILE_ID);
     setProfileGone(true);
+    setNotice(null);
   }
   const profile = chosenProfile ?? mainProfile;
   const editable = readOnlyReason(profile, isMaster) === null;
@@ -167,7 +171,6 @@ export function RequirementsPage() {
   const remove = useDeleteRequirement();
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [deleting, setDeleting] = useState<DeleteState | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
   // A copy that ends while the screen shows it is announced: the items may be changed now.
   const [seenProfile, setSeenProfile] = useState<SeenProfile>({
