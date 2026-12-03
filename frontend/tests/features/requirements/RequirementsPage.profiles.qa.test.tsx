@@ -105,7 +105,14 @@ function actionButtons(): HTMLElement[] {
   return screen.queryAllByRole('button', { name: /^(Editar|Excluir) / });
 }
 
+/**
+ * Chooses a profile once the select offers it: the table of the main profile may come before
+ * the list of profiles (a loaded machine), and the select then has only "Principal".
+ */
 async function choose(user: UserEvent, label: string) {
+  await waitFor(() => {
+    expect(profileOptions()).toContain(label);
+  });
   await user.selectOptions(profileSelect(), label);
 }
 
@@ -409,9 +416,15 @@ describe('qa #144 4a: perfis na tela de Requisitos', () => {
       expect(put?.body).toBeDefined();
       expect(put?.body).not.toHaveProperty('profile_id');
 
+      // As a user: the row is reached once "Editar requisito" is gone (while it fades out, its
+      // overlay covers the page and the focus stays in it). Without this wait, the dialog still
+      // fading out could be taken for the confirmation.
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: 'Editar requisito' })).not.toBeInTheDocument();
+      });
       await user.click(screen.getByRole('button', { name: `Excluir ${BRANCA_CINZA_FIRST}` }));
-      const confirm = await screen.findByRole('dialog');
-      await user.click(within(confirm).getByRole('button', { name: /^Excluir/ }));
+      const confirm = await screen.findByRole('dialog', { name: 'Excluir requisito' });
+      await user.click(within(confirm).getByRole('button', { name: 'Excluir' }));
       expect(await screen.findByText('Requisito excluído.')).toBeInTheDocument();
       const mainItem = db.requirements.find(
         (item) => item.description === BRANCA_CINZA_FIRST && item.profile_id === 'main',
