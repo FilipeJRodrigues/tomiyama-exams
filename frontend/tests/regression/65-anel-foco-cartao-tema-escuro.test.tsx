@@ -38,7 +38,12 @@ const MIN_TEXT = 4.5;
 async function open(route: string, title: string, scheme: Scheme) {
   window.localStorage.setItem(COLOR_SCHEME_KEY, scheme);
   setViewportWidth(390);
-  await renderApp({ route, signedInAs: 'examiner' });
+  // The buttons of the requirement cards on the main profile are only the admin master's
+  // (RN017, #144).
+  await renderApp({
+    route,
+    signedInAs: route === paths.requirements ? 'master' : 'examiner',
+  });
   await screen.findByRole('heading', { name: title, level: 1 });
   expect(document.documentElement).toHaveAttribute('data-mantine-color-scheme', scheme);
 }

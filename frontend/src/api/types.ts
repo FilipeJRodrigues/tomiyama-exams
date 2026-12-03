@@ -255,6 +255,9 @@ export interface ConfirmAttendanceInput {
 
 export type RequirementKind = 'THEORY' | 'PRACTICE';
 
+/** Id of the main requirement profile (§ 3.2.1), fixed by the API. */
+export const MAIN_PROFILE_ID = 'main';
+
 /** An exam item of a belt (`GET /requirements` item). */
 export interface Requirement {
   id: string;
@@ -264,6 +267,12 @@ export interface Requirement {
   description: string;
   expected_answer: string | null;
   sort_order: number;
+  /**
+   * The item's requirement profile (§ 3.2.1, #144); it never changes. The API always sends it;
+   * an item without it counts as the main profile's, as the API reads an item written before
+   * the profiles.
+   */
+  profile_id?: string;
 }
 
 /**
@@ -278,13 +287,75 @@ export interface RequirementInput {
   /** Blank or `null`: no expected answer. */
   expected_answer: string | null;
   sort_order?: number;
+  /**
+   * Only on the POST: the profile of the new item (absent: the main one). The PUT leaves it out,
+   * as the API accepts: the profile of an item never changes.
+   */
+  profile_id?: string;
 }
 
-/** Filters of `GET /requirements`; without them the API sends every item. */
+/**
+ * Filters of `GET /requirements`; without them the API sends every item of the main profile.
+ * `profile_id` absent is the main profile.
+ */
 export interface RequirementFilters {
   belt_id?: string;
   kind?: RequirementKind;
+  profile_id?: string;
 }
+
+/**
+ * `COPYING` while the items are copied in the background, `READY` after it, `DELETING` from the
+ * deletion request until the last item is gone (then the profile leaves the list).
+ */
+export type RequirementProfileStatus = 'READY' | 'COPYING' | 'DELETING';
+
+/**
+ * `GET /requirement-profiles` item and `GET /requirement-profiles/{id}` (§ 3.2.1, RN017, #144).
+ * The main one has `id` `main`, `name` "Principal", `is_main` and `READY`, and the other fields
+ * `null` (both `*_stalled` `false`).
+ */
+export interface RequirementProfile {
+  id: string;
+  name: string;
+  is_main: boolean;
+  status: RequirementProfileStatus;
+  source_profile_id: string | null;
+  /** `sub` of the examiner who created it. */
+  created_by: string | null;
+  created_at: IsoDateTime | null;
+  /** Last sign of life of the copy. */
+  copy_updated_at: IsoDateTime | null;
+  /** Progress of the copy: items already in the profile, of the items of the source. */
+  copied_items: number | null;
+  total_items: number | null;
+  /** Computed by the API: copying with no sign of life for 15 minutes or more. */
+  copy_stalled: boolean;
+  /** Last sign of life of the deletion; `null` out of `DELETING`. */
+  delete_updated_at: IsoDateTime | null;
+  /** Computed by the API: deleting with no sign of life for 15 minutes or more. */
+  delete_stalled: boolean;
+}
+
+/**
+ * The main profile as the API sends it (`backend/README.md`): fixed id and name, always ready,
+ * never renamed nor deleted. The screen counts on it before the list of profiles comes.
+ */
+export const MAIN_PROFILE: Readonly<RequirementProfile> = {
+  id: MAIN_PROFILE_ID,
+  name: 'Principal',
+  is_main: true,
+  status: 'READY',
+  source_profile_id: null,
+  created_by: null,
+  created_at: null,
+  copy_updated_at: null,
+  copied_items: null,
+  total_items: null,
+  copy_stalled: false,
+  delete_updated_at: null,
+  delete_stalled: false,
+};
 
 /** The mark of one item in one exam (RN006); an item without it is "não marcado". */
 export interface ExamAnswer {

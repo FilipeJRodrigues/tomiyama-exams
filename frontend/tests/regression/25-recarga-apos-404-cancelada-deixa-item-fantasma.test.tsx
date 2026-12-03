@@ -58,7 +58,8 @@ describe('lista de requisitos depois de um 404 com outra gravação durante a re
   });
 
   it('rn017 o item excluído por outro examinador sai da lista mesmo com outra exclusão confirmada', async () => {
-    const { user } = await renderApp({ route: '/requisitos', signedInAs: 'examiner' });
+    // The admin master: only he changes the items of the main profile (RN017, #144).
+    const { user } = await renderApp({ route: '/requisitos', signedInAs: 'master' });
     await screen.findByRole('table', { name: 'Requisitos' });
     const gone = db.requirements.find(
       (item) => item.belt_id === BRANCA_CINZA && item.description === 'Osoto gari',

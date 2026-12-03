@@ -21,6 +21,7 @@ import { AppProviders } from '../../src/app/AppProviders';
 import { createQueryClient } from '../../src/app/queryClient';
 import { createRoutes } from '../../src/app/routes';
 import { createMockAuth } from '../../src/auth/mockAuth';
+import { MOCK_MASTER_EMAIL } from '../../src/auth/mockConstants';
 import { createMockDb, mockBelts, type MockDb } from '../../src/mocks/data';
 import { createHandlers } from '../../src/mocks/handlers';
 import { server, TEST_API_URL } from '../msw-server';
@@ -55,7 +56,8 @@ function holdNextListRead() {
 
 async function openScreen() {
   const auth = createMockAuth(window.sessionStorage);
-  await auth.signIn({ email: 'examiner@example.com', password: 'senha-teste', role: 'examiner' });
+  // The admin master: only he changes the items of the main profile (RN017, #144).
+  await auth.signIn({ email: MOCK_MASTER_EMAIL, password: 'senha-teste', role: 'examiner' });
   const queryClient: QueryClient = createQueryClient();
   queryClient.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: true } });
   const router = createMemoryRouter(createRoutes({ useMocks: true }), {

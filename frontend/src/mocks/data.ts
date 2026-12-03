@@ -13,8 +13,10 @@ import type {
   LogoSlot,
   Requirement,
   RequirementKind,
+  RequirementProfile,
   Student,
 } from '../api/types';
+import { MAIN_PROFILE_ID } from '../api/types';
 import { MOCK_MASTER_EMAIL, MOCK_MASTER_ID, MOCK_USER_IDS } from '../auth/mockConstants';
 
 export const mockBelts: Belt[] = [
@@ -497,6 +499,7 @@ export function mockRequirementId(belt: string, order: number): string {
   return `9a1e0c3b-6d2f-4e8a-8b7c-${hex(sortOrder)}${hex(order)}`;
 }
 
+/** The items of the main profile (§ 3.2.1), in belt order and then in sheet order. */
 export const mockRequirements: readonly Requirement[] = Object.entries(ITEMS).flatMap(
   ([belt, items]) =>
     items.map(([kind, category, description, expected], index) => ({
@@ -507,8 +510,86 @@ export const mockRequirements: readonly Requirement[] = Object.entries(ITEMS).fl
       description,
       expected_answer: expected,
       sort_order: index + 1,
+      profile_id: MAIN_PROFILE_ID,
     })),
 );
+
+/**
+ * Ids of the simulated requirement profiles other than the main one (#144). With the main one
+ * they are 3, the limit of the API.
+ */
+export const MOCK_PROFILE_IDS = {
+  /** "Perfil do Sensei": a whole copy of the main profile, ready. */
+  ready: '5e1f0a2b-3c4d-4e5f-8a6b-7c8d9e0f1a01',
+  /** "Perfil de verão": still copying; each read of it copies `MOCK_COPY_STEP` more items. */
+  copying: '6f2a1b3c-4d5e-4f6a-9b7c-8d9e0f1a2b02',
+} as const;
+
+/** Items copied by each `GET /requirement-profiles/{id}` of a copy going on (not stalled). */
+export const MOCK_COPY_STEP = 8;
+
+/** Items of "Perfil de verão" already copied when the simulation starts. */
+const MOCK_COPYING_START = MOCK_COPY_STEP;
+
+/**
+ * Id of the copy of a source item in a profile: fixed, as the API's (a UUID v5 of both there),
+ * so tests can rely on it.
+ */
+export function mockCopiedRequirementId(profileId: string, sourceId: string): string {
+  return `${profileId.slice(0, 8)}${sourceId.slice(8)}`;
+}
+
+/** The copy of an item in a profile: the same fields, with no answer (it is a new item). */
+export function mockCopyOf(item: Requirement, profileId: string): Requirement {
+  return { ...item, id: mockCopiedRequirementId(profileId, item.id), profile_id: profileId };
+}
+
+const MOCK_PROFILE_CREATED_AT = '2026-11-20T12:00:00+00:00';
+
+/**
+ * The other profiles as stored. The copying one never stalls on its own (`copy_stalled` is
+ * stored here, not computed from the time); a test sets it.
+ */
+export const initialMockProfiles: readonly RequirementProfile[] = [
+  {
+    id: MOCK_PROFILE_IDS.ready,
+    name: 'Perfil do Sensei',
+    is_main: false,
+    status: 'READY',
+    source_profile_id: MAIN_PROFILE_ID,
+    created_by: examiner,
+    created_at: MOCK_PROFILE_CREATED_AT,
+    copy_updated_at: '2026-11-20T12:06:00+00:00',
+    copied_items: mockRequirements.length,
+    total_items: mockRequirements.length,
+    copy_stalled: false,
+    delete_updated_at: null,
+    delete_stalled: false,
+  },
+  {
+    id: MOCK_PROFILE_IDS.copying,
+    name: 'Perfil de verão',
+    is_main: false,
+    status: 'COPYING',
+    source_profile_id: MAIN_PROFILE_ID,
+    created_by: MOCK_MASTER_ID,
+    created_at: MOCK_PROFILE_CREATED_AT,
+    copy_updated_at: '2026-11-20T12:01:00+00:00',
+    copied_items: MOCK_COPYING_START,
+    total_items: mockRequirements.length,
+    copy_stalled: false,
+    delete_updated_at: null,
+    delete_stalled: false,
+  },
+];
+
+/** The items of the other profiles: all of the ready one, the first ones of the copying one. */
+const initialProfileItems: readonly Requirement[] = [
+  ...mockRequirements.map((item) => mockCopyOf(item, MOCK_PROFILE_IDS.ready)),
+  ...mockRequirements
+    .slice(0, MOCK_COPYING_START)
+    .map((item) => mockCopyOf(item, MOCK_PROFILE_IDS.copying)),
+];
 
 /** A mark as stored: the API answer plus the exam it belongs to. */
 export interface MockAnswer extends ExamAnswer {
@@ -590,7 +671,10 @@ export interface MockDb {
   students: MockStudent[];
   events: ExamEvent[];
   exams: Exam[];
+  /** The items of every profile (`profile_id`). */
   requirements: Requirement[];
+  /** The profiles other than the main one, which is not stored (as in the API). */
+  requirementProfiles: RequirementProfile[];
   answers: MockAnswer[];
   examiners: Examiner[];
 }
@@ -613,6 +697,13 @@ export interface MockDbOptions {
    * tests, which count on Helena's as the only one.
    */
   closingDemo?: boolean;
+  /**
+   * The two simulated requirement profiles besides the main one (#144), with their items: one
+   * ready and one copying (`initialMockProfiles`). On in the browser simulated mode and in the
+   * profile tests; off in the other tests, which count on the main profile alone (as a fresh
+   * deploy, where only the main one exists).
+   */
+  requirementProfiles?: boolean;
 }
 
 /** Carla's exam in progress in the open event (`closingDemo`): no mark yet. */
@@ -637,6 +728,7 @@ export function createMockDb({
   includeShowcase = false,
   senseiId = 'mock-examiner-2',
   closingDemo = false,
+  requirementProfiles = false,
 }: MockDbOptions = {}): MockDb {
   const students = (
     includeShowcase ? [...initialMockStudents, ...showcaseMockStudents] : initialMockStudents
@@ -663,7 +755,12 @@ export function createMockDb({
     students: students.map(copy),
     events: initialMockEvents.map((event) => ({ ...event })),
     exams: exams.map((item) => ({ ...item })),
-    requirements: mockRequirements.map((item) => ({ ...item })),
+    requirements: [...mockRequirements, ...(requirementProfiles ? initialProfileItems : [])].map(
+      (item) => ({ ...item }),
+    ),
+    requirementProfiles: requirementProfiles
+      ? initialMockProfiles.map((profile) => ({ ...profile }))
+      : [],
     answers: initialAnswers(exams),
     examiners: mockExaminers.map((item) => ({ ...item })),
   };

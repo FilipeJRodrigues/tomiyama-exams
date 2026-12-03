@@ -246,8 +246,9 @@ describe.each(DEVICES)('#191 campos sem zoom ao tocar: $name ($width px, § 6.7)
     });
 
     it('Requisitos: diálogo "Novo requisito", com seletores e áreas de texto', async () => {
+      // "Novo requisito" on the main profile is only the admin master's (RN017, #144).
       const { user } = await openPage(
-        { route: paths.requirements, signedInAs: 'examiner' },
+        { route: paths.requirements, signedInAs: 'master' },
         'Requisitos',
       );
       await user.click(await screen.findByRole('button', { name: 'Novo requisito' }));

@@ -17,7 +17,9 @@
  * the belt edit (`update_belt`, `apply_belt_update` in `domain/belts.py`: RN015; only the
  * admin master changes name, kyū, order, level and colors, #142), the
  * requirements CRUD (`handlers/requirements.py`, `build_requirement` in
- * `domain/requirements.py`: RN017) and the events CRUD (`handlers/events.py`,
+ * `domain/requirements.py`: RN017) by profile, with the profiles listed and read
+ * (`handlers/requirement_profiles.py`, `domain/requirement_profiles.py`, #144; a copy going on
+ * advances on each read of its profile) and the events CRUD (`handlers/events.py`,
  * `domain/events.py`: RN016). The academy screen (§ 6.6) gets the logos
  * (`handlers/logos.py`, `parse_image_upload` in `domain/images.py`: RN012), with a data URL
  * in place of the pre-signed S3 URL.
@@ -46,15 +48,25 @@ import type {
   LogoView,
   Requirement,
   RequirementKind,
+  RequirementProfile,
   Student,
   StudentHistoryEntry,
   StudentView,
 } from '../api/types';
+import { MAIN_PROFILE, MAIN_PROFILE_ID } from '../api/types';
 import { decodeMockToken, type MockClaims } from '../auth/mockToken';
 import { EXAMINER_GROUP, isMasterFromGroups } from '../auth/types';
 import { ageInYears, formatDate, parseIsoDate, todayIso } from '../lib/dates';
 import { foldText } from '../lib/text';
-import { createMockDb, type MockDb, type MockLogo, type MockStudent } from './data';
+import {
+  MOCK_COPY_STEP,
+  createMockDb,
+  mockCopiedRequirementId,
+  mockCopyOf,
+  type MockDb,
+  type MockLogo,
+  type MockStudent,
+} from './data';
 
 function claimsFrom(request: Request): MockClaims | null {
   const header = request.headers.get('Authorization') ?? '';
@@ -142,6 +154,18 @@ const MSG_REQUIREMENT_LOCKED =
 const MSG_DEFAULT_SORT_ORDER_FULL =
   'Ordem: a faixa já tem um item na ordem 9999; informe a ordem do novo item';
 const MSG_KIND_FILTER = 'Filtro tipo: use THEORY ou PRACTICE';
+const MSG_ITEM_NOT_IN_PROFILE = 'Item não pertence ao perfil de requisitos do exame';
+const MSG_PROFILE_NOT_FOUND = 'Perfil de requisitos não encontrado';
+const MSG_PROFILE_FIELD = 'Perfil: valor inválido';
+const MSG_PROFILE_LOCKED = 'Perfil: o perfil de um requisito não pode ser alterado';
+const MSG_MAIN_PROFILE_MASTER_ONLY =
+  'Somente o administrador master altera o perfil principal de requisitos';
+const MSG_PROFILE_COPYING =
+  'O perfil ainda está sendo copiado. Aguarde o fim da cópia para alterar os itens.';
+const MSG_PROFILE_ITEMS_DELETING =
+  'O perfil está sendo excluído. Os itens dele não podem mais ser alterados.';
+/** `MAX_PROFILE_ID` of `domain/requirement_profiles.py`. */
+const MAX_PROFILE_ID = 64;
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
 /** `include` of `GET /events/{id}/exams` (#211): only `marked_count`. */
 const INCLUDE_MARKED_COUNT = 'marked_count';
@@ -406,6 +430,7 @@ function buildRequirement(
   belts: readonly Belt[],
   id: string,
   defaultSortOrder: number,
+  profileId: string,
 ): Requirement {
   const beltId = requiredStr(payload, 'belt_id', 'Faixa', 64);
   if (!belts.some((belt) => belt.id === beltId)) {
@@ -438,15 +463,93 @@ function buildRequirement(
     description,
     expected_answer: expected,
     sort_order: sortOrder,
+    profile_id: profileId,
   };
 }
 
-/** Like `_next_sort_order`: the largest order of the belt plus one (1 for an empty belt). */
-function nextSortOrder(db: MockDb, beltId: string): number {
+/** The profile of a stored item: one written before the profiles is the main one's. */
+function profileOf(item: Requirement): string {
+  return item.profile_id ?? MAIN_PROFILE_ID;
+}
+
+/**
+ * Like `_next_sort_order`: the largest order of the belt in the profile plus one (1 for an
+ * empty belt).
+ */
+function nextSortOrder(db: MockDb, beltId: string, profileId: string): number {
   const orders = db.requirements
-    .filter((item) => item.belt_id === beltId)
+    .filter((item) => item.belt_id === beltId && profileOf(item) === profileId)
     .map((item) => item.sort_order);
   return Math.max(0, ...orders) + 1;
+}
+
+/** Like `get_profile`: the main one (never stored) or a stored one; the id is compared exactly. */
+function findProfile(db: MockDb, id: string): RequirementProfile | null {
+  if (id === MAIN_PROFILE_ID) return { ...MAIN_PROFILE };
+  return db.requirementProfiles.find((profile) => profile.id === id) ?? null;
+}
+
+/**
+ * Like `list_profiles`: the main one first, then the others by name, ignoring case and accents
+ * ("Álvaro" before "beta").
+ */
+function listProfiles(db: MockDb): RequirementProfile[] {
+  const others = [...db.requirementProfiles].sort((a, b) => nameCollator.compare(a.name, b.name));
+  return [{ ...MAIN_PROFILE }, ...others.map((profile) => ({ ...profile }))];
+}
+
+/**
+ * Like `profile_id_field`: absent, `null` or blank is the main profile; any other value that
+ * is not a string, or one too long, is refused (400).
+ */
+function profileIdField(payload: Payload): string {
+  const value = payload.profile_id;
+  if (isBlank(value)) return MAIN_PROFILE_ID;
+  if (typeof value !== 'string') throw new MockValidationError(MSG_PROFILE_FIELD);
+  if (lengthOf(value.trim()) > MAX_PROFILE_ID) {
+    throw new MockValidationError(`Perfil: máximo de ${MAX_PROFILE_ID} caracteres`);
+  }
+  return value.trim();
+}
+
+/**
+ * Like `check_can_edit` (RN017, #144): the main profile's items are the admin master's; a
+ * profile copying or being deleted keeps its items as they are.
+ */
+function itemWriteRefusal(profile: RequirementProfile, claims: MockClaims): Response | null {
+  if (profile.is_main && !isMasterFromGroups(claims['cognito:groups'])) {
+    return errorResponse(403, MSG_MAIN_PROFILE_MASTER_ONLY);
+  }
+  if (profile.status === 'COPYING') return errorResponse(409, MSG_PROFILE_COPYING);
+  if (profile.status === 'DELETING') return errorResponse(409, MSG_PROFILE_ITEMS_DELETING);
+  return null;
+}
+
+/**
+ * One step of a copy going on, as the background copy writes it (#144): the next
+ * `MOCK_COPY_STEP` items of the source that are not in the profile yet, in belt and sheet
+ * order, with the progress; the last step makes the profile `READY`. A stalled copy does not
+ * move (until a test or a resume says so).
+ */
+function advanceCopy(db: MockDb, profile: RequirementProfile): void {
+  if (profile.status !== 'COPYING' || profile.copy_stalled) return;
+  const sourceId = profile.source_profile_id ?? MAIN_PROFILE_ID;
+  const source = sortRequirements(
+    db,
+    db.requirements.filter((item) => profileOf(item) === sourceId),
+  );
+  const present = new Set(
+    db.requirements.filter((item) => profileOf(item) === profile.id).map((item) => item.id),
+  );
+  const missing = source.filter(
+    (item) => !present.has(mockCopiedRequirementId(profile.id, item.id)),
+  );
+  const step = missing.slice(0, MOCK_COPY_STEP);
+  db.requirements.push(...step.map((item) => mockCopyOf(item, profile.id)));
+  profile.copied_items = present.size + step.length;
+  profile.total_items = source.length;
+  profile.copy_updated_at = utcNowIso();
+  if (step.length === missing.length) profile.status = 'READY';
 }
 
 /** Like the `answer_count` of the requirement: whether an exam has an answer for it. */
@@ -704,8 +807,12 @@ function examSummary(items: readonly ExamSheetItem[]): ExamSummary {
 /** Like `get_exam_sheet`: the exam, the event, the student, the target belt and the items. */
 function examSheet(db: MockDb, event: ExamEvent, exam: Exam): ExamSheet {
   const item = db.students.find((candidate) => candidate.student.id === exam.student_id);
+  // The sheet takes the items of the event's profile: here, always the main one.
   const items: ExamSheetItem[] = db.requirements
-    .filter((requirement) => requirement.belt_id === exam.target_belt_id)
+    .filter(
+      (requirement) =>
+        requirement.belt_id === exam.target_belt_id && profileOf(requirement) === MAIN_PROFILE_ID,
+    )
     .sort((a, b) => a.sort_order - b.sort_order)
     .map((requirement) => {
       const mark = db.answers.find(
@@ -762,6 +869,7 @@ function markingRefusal(db: MockDb, event: ExamEvent, exam: Exam, requirementId:
   if (event.status !== 'OPEN') return badRequest(MSG_EVENT_CLOSED);
   const requirement = db.requirements.find((candidate) => candidate.id === requirementId);
   if (requirement?.belt_id !== exam.target_belt_id) return badRequest(MSG_ITEM_NOT_IN_BELT);
+  if (profileOf(requirement) !== MAIN_PROFILE_ID) return badRequest(MSG_ITEM_NOT_IN_PROFILE);
   return null;
 }
 
@@ -1441,6 +1549,8 @@ export function createHandlers({
       });
     }),
 
+    // Like `list_requirements` (RN017, #144): the items of one profile (absent or blank: the
+    // main one), in the order of the API: 400 of the kind, 404 of the profile, 404 of the belt.
     http.get(url('/requirements'), ({ request }) => {
       const claims = claimsFrom(request);
       if (!claims) return unauthorized();
@@ -1450,31 +1560,54 @@ export function createHandlers({
       const kind =
         kindParam === null ? null : REQUIREMENT_KINDS.find((candidate) => candidate === kindParam);
       if (kind === undefined) return badRequest(MSG_KIND_FILTER);
+      // Like `find_profile`: absent or blank is the main one; any other id is compared exactly.
+      const asked = params.get('profile_id');
+      const profileId = asked === null || asked.trim() === '' ? MAIN_PROFILE_ID : asked;
+      if (!findProfile(db, profileId)) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
       const beltId = params.get('belt_id');
       if (beltId && !db.belts.some((belt) => belt.id === beltId)) {
         return errorResponse(404, MSG_BELT_NOT_FOUND);
       }
       const items = db.requirements.filter(
-        (item) => (!beltId || item.belt_id === beltId) && (kind === null || item.kind === kind),
+        (item) =>
+          profileOf(item) === profileId &&
+          (!beltId || item.belt_id === beltId) &&
+          (kind === null || item.kind === kind),
       );
       return HttpResponse.json(sortRequirements(db, items));
     }),
 
+    // Like `create_requirement`: 400 of the body or the profile id, 404 of the profile, 400 of
+    // the fields, 403 of the main profile for who is not the master, 409 of a profile copying
+    // or being deleted.
     http.post(url('/requirements'), ({ request }) => {
       const claims = claimsFrom(request);
       if (!claims) return unauthorized();
       if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
       return withValidation(async () => {
         const payload = await readPayload(request);
+        const profile = findProfile(db, profileIdField(payload));
+        if (!profile) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
         const beltId = payload.belt_id;
         const known = typeof beltId === 'string' && db.belts.some((belt) => belt.id === beltId);
-        const defaultOrder = known ? nextSortOrder(db, beltId) : 1;
-        const created = buildRequirement(payload, db.belts, crypto.randomUUID(), defaultOrder);
+        const defaultOrder = known ? nextSortOrder(db, beltId, profile.id) : 1;
+        const created = buildRequirement(
+          payload,
+          db.belts,
+          crypto.randomUUID(),
+          defaultOrder,
+          profile.id,
+        );
+        const refusal = itemWriteRefusal(profile, claims);
+        if (refusal) return refusal;
         db.requirements.push(created);
         return HttpResponse.json(created, { status: 201 });
       });
     }),
 
+    // Like `update_requirement`: 404 of the item, 400 of the body (a different `profile_id`
+    // included), 404 of its profile when it no longer exists, then the 403 and the 409s of the
+    // profile, then the RN017 lock.
     http.put(url('/requirements/:id'), ({ request, params }) => {
       const claims = claimsFrom(request);
       if (!claims) return unauthorized();
@@ -1483,12 +1616,22 @@ export function createHandlers({
       const existing = db.requirements[index];
       if (!existing) return errorResponse(404, MSG_REQUIREMENT_NOT_FOUND);
       return withValidation(async () => {
+        const payload = await readPayload(request);
+        const profileId = profileOf(existing);
+        if (!isBlank(payload.profile_id) && profileIdField(payload) !== profileId) {
+          throw new MockValidationError(MSG_PROFILE_LOCKED);
+        }
         const updated = buildRequirement(
-          await readPayload(request),
+          payload,
           db.belts,
           existing.id,
           existing.sort_order,
+          profileId,
         );
+        const profile = findProfile(db, profileId);
+        if (!profile) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
+        const refusal = itemWriteRefusal(profile, claims);
+        if (refusal) return refusal;
         // RN017: the belt and the kind are locked once an exam has an answer for the item.
         const moved = updated.belt_id !== existing.belt_id || updated.kind !== existing.kind;
         if (moved && hasAnswers(db, existing.id)) {
@@ -1499,15 +1642,42 @@ export function createHandlers({
       });
     }),
 
+    // Like `delete_requirement`: 404 of the item, 404 of its profile when it no longer exists,
+    // then the 403 and the 409s of the profile, then the 409 of the answers.
     http.delete(url('/requirements/:id'), ({ request, params }) => {
       const claims = claimsFrom(request);
       if (!claims) return unauthorized();
       if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
       const existing = db.requirements.find((item) => item.id === params.id);
       if (!existing) return errorResponse(404, MSG_REQUIREMENT_NOT_FOUND);
+      const profile = findProfile(db, profileOf(existing));
+      if (!profile) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
+      const refusal = itemWriteRefusal(profile, claims);
+      if (refusal) return refusal;
       if (hasAnswers(db, existing.id)) return errorResponse(409, MSG_REQUIREMENT_HAS_ANSWERS);
       db.requirements = db.requirements.filter((item) => item.id !== existing.id);
       return new HttpResponse(null, { status: 204 });
+    }),
+
+    // Like `list_profiles` (#144): examiners only; the main profile first, then by name.
+    http.get(url('/requirement-profiles'), ({ request }) => {
+      const claims = claimsFrom(request);
+      if (!claims) return unauthorized();
+      if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
+      return HttpResponse.json(listProfiles(db));
+    }),
+
+    // Like `get_profile`: 404 for an id that is not a profile. A copy going on advances one
+    // step on each read, as the background copy would between two rereads of the screen.
+    http.get(url('/requirement-profiles/:id'), ({ request, params }) => {
+      const claims = claimsFrom(request);
+      if (!claims) return unauthorized();
+      if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
+      const id = typeof params.id === 'string' ? params.id : '';
+      const profile = findProfile(db, id);
+      if (!profile) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
+      advanceCopy(db, profile);
+      return HttpResponse.json({ ...profile });
     }),
 
     http.get(url('/settings'), ({ request }) => {

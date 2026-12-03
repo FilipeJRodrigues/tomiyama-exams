@@ -1,6 +1,8 @@
 /**
  * The items of one belt (§ 6.5): a table on the notebook and the tablet, cards on the phone.
- * Every row has "Editar" and "Excluir", marked with `ACTION_ATTRIBUTE` (see `rowActions.ts`).
+ * When the items may be changed, every row has "Editar" and "Excluir", marked with
+ * `ACTION_ATTRIBUTE` (see `rowActions.ts`); a read-only list (the main profile for who is not
+ * the admin master, a profile copying or being deleted, #144) has neither, nor the column.
  */
 import { Button, Card, Group, Stack, Table, Text, Title } from '@mantine/core';
 import { IconPencil, IconTrash } from '@tabler/icons-react';
@@ -24,10 +26,14 @@ function expectedLabel(requirement: Requirement): string {
   return requirement.expected_answer ?? '—';
 }
 
-interface ActionsProps {
-  requirement: Requirement;
+/** "Editar" and "Excluir" of each row. */
+export interface RowHandlers {
   onEdit: (requirement: Requirement) => void;
   onDelete: (requirement: Requirement) => void;
+}
+
+interface ActionsProps extends RowHandlers {
+  requirement: Requirement;
 }
 
 function RowActions({ requirement, onEdit, onDelete }: ActionsProps) {
@@ -66,11 +72,11 @@ interface ListProps {
   requirements: readonly Requirement[];
   /** Id of the page title, the name of the table or list. */
   labelledBy: string;
-  onEdit: (requirement: Requirement) => void;
-  onDelete: (requirement: Requirement) => void;
+  /** The row buttons; absent, the list is read only. */
+  actions?: RowHandlers;
 }
 
-export function RequirementsTable({ requirements, labelledBy, onEdit, onDelete }: ListProps) {
+export function RequirementsTable({ requirements, labelledBy, actions }: ListProps) {
   return (
     <Table.ScrollContainer
       type="native"
@@ -88,7 +94,7 @@ export function RequirementsTable({ requirements, labelledBy, onEdit, onDelete }
             <Table.Th scope="col">Categoria</Table.Th>
             <Table.Th scope="col">Descrição</Table.Th>
             <Table.Th scope="col">Resposta esperada</Table.Th>
-            <Table.Th scope="col">Ações</Table.Th>
+            {actions && <Table.Th scope="col">Ações</Table.Th>}
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -101,9 +107,11 @@ export function RequirementsTable({ requirements, labelledBy, onEdit, onDelete }
                 {requirement.description}
               </Table.Th>
               <Table.Td style={WRAP}>{expectedLabel(requirement)}</Table.Td>
-              <Table.Td>
-                <RowActions requirement={requirement} onEdit={onEdit} onDelete={onDelete} />
-              </Table.Td>
+              {actions && (
+                <Table.Td>
+                  <RowActions requirement={requirement} {...actions} />
+                </Table.Td>
+              )}
             </Table.Tr>
           ))}
         </Table.Tbody>
@@ -112,7 +120,7 @@ export function RequirementsTable({ requirements, labelledBy, onEdit, onDelete }
   );
 }
 
-export function RequirementsCards({ requirements, labelledBy, onEdit, onDelete }: ListProps) {
+export function RequirementsCards({ requirements, labelledBy, actions }: ListProps) {
   return (
     <Stack
       component="ul"
@@ -128,7 +136,7 @@ export function RequirementsCards({ requirements, labelledBy, onEdit, onDelete }
           <Title order={2} size="h4" mb="xs" style={WRAP}>
             {requirement.description}
           </Title>
-          <Stack component="dl" gap="xs" m={0} mb="sm">
+          <Stack component="dl" gap="xs" m={0} mb={actions ? 'sm' : 0}>
             <Field label="Ordem">{requirement.sort_order}</Field>
             <Field label="Tipo">{kindLabel(requirement.kind)}</Field>
             <Field label="Categoria">
@@ -142,7 +150,7 @@ export function RequirementsCards({ requirements, labelledBy, onEdit, onDelete }
               </Text>
             </Field>
           </Stack>
-          <RowActions requirement={requirement} onEdit={onEdit} onDelete={onDelete} />
+          {actions && <RowActions requirement={requirement} {...actions} />}
         </Card>
       ))}
     </Stack>

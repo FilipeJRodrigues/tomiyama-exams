@@ -23,6 +23,7 @@ import {
 import type { Requirement } from '../../../src/api/types';
 import { AppProviders } from '../../../src/app/AppProviders';
 import { createMockAuth } from '../../../src/auth/mockAuth';
+import { MOCK_MASTER_EMAIL } from '../../../src/auth/mockConstants';
 import { createMockDb, mockBelts, type MockDb } from '../../../src/mocks/data';
 import { createHandlers } from '../../../src/mocks/handlers';
 import { server, TEST_API_URL } from '../../msw-server';
@@ -140,7 +141,8 @@ let indexSnapshot: Requirement[] | null;
 
 async function renderHooks() {
   const auth = createMockAuth(null);
-  await auth.signIn({ email: 'pessoa@example.com', password: 'senha-teste', role: 'examiner' });
+  // The admin master: only he changes the items of the main profile (RN017, #144).
+  await auth.signIn({ email: MOCK_MASTER_EMAIL, password: 'senha-teste', role: 'examiner' });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
   });

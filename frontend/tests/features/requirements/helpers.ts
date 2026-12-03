@@ -39,9 +39,14 @@ export function kindFilter(): HTMLSelectElement {
   return screen.getByRole('combobox', { name: 'Tipo' });
 }
 
-export async function openRequirements(role: 'examiner' | 'guardian' = 'examiner') {
+/**
+ * Opens the screen. By default as the admin master: the screen opens on the main profile, whose
+ * items only he creates, edits and deletes (RN017, #144); an examiner who is not the master sees
+ * it read only.
+ */
+export async function openRequirements(role: 'master' | 'examiner' | 'guardian' = 'master') {
   const result = await renderApp({ route: '/requisitos', signedInAs: role });
-  if (role === 'examiner') await screen.findByRole('table', { name: 'Requisitos' });
+  if (role !== 'guardian') await screen.findByRole('table', { name: 'Requisitos' });
   return result;
 }
 
