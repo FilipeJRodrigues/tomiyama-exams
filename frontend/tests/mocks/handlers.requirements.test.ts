@@ -14,6 +14,7 @@ import {
 } from '../../src/api/queries';
 import type { Requirement, RequirementInput } from '../../src/api/types';
 import { createMockAuth } from '../../src/auth/mockAuth';
+import { MOCK_MASTER_EMAIL } from '../../src/auth/mockConstants';
 import type { Role } from '../../src/auth/types';
 import { createMockDb, mockBelts, mockRequirementId, type MockDb } from '../../src/mocks/data';
 import { createHandlers } from '../../src/mocks/handlers';
@@ -28,9 +29,17 @@ const FREE = mockRequirementId('Marrom', 3);
 
 let db: MockDb;
 
-async function apiAs(role: Role | null) {
+/**
+ * A client signed in with the profile. `master` is the admin master, the only one who writes the
+ * items of the main profile (RN017, #144), where these items are.
+ */
+async function apiAs(role: Role | 'master' | null) {
   const auth = createMockAuth(null);
-  if (role) await auth.signIn({ email: 'pessoa@example.com', password: 'senha-teste', role });
+  if (role === 'master') {
+    await auth.signIn({ email: MOCK_MASTER_EMAIL, password: 'senha-teste', role: 'examiner' });
+  } else if (role) {
+    await auth.signIn({ email: 'pessoa@example.com', password: 'senha-teste', role });
+  }
   return createApiClient({ baseUrl: TEST_API_URL, getToken: () => auth.getIdToken() });
 }
 
@@ -118,7 +127,7 @@ describe('simulated POST /requirements', () => {
   });
 
   it('rn017 without an order goes to the end of the belt (1 on an empty belt)', async () => {
-    const api = await apiAs('examiner');
+    const api = await apiAs('master');
     const first = await createRequirement(api, { ...NEW_ITEM, category: ' Vocabulário ' });
     expect(first).toMatchObject({ ...NEW_ITEM, sort_order: 1 });
     const second = await createRequirement(api, { ...NEW_ITEM, expected_answer: '  ' });
@@ -127,7 +136,7 @@ describe('simulated POST /requirements', () => {
   });
 
   it('keeps an explicit order, also a repeated one', async () => {
-    const api = await apiAs('examiner');
+    const api = await apiAs('master');
     const saved = await createRequirement(api, {
       ...NEW_ITEM,
       belt_id: BRANCA_CINZA.id,
@@ -138,7 +147,7 @@ describe('simulated POST /requirements', () => {
 
   it('rn015 a belt with an item at 9999 needs the order of the new one', async () => {
     db.requirements.push({ ...stored(FREE), id: 'full', belt_id: CINZA.id, sort_order: 9999 });
-    const api = await apiAs('examiner');
+    const api = await apiAs('master');
     const refused = await failure(createRequirement(api, NEW_ITEM));
     expect([refused.status, refused.message]).toEqual([
       400,
@@ -150,7 +159,7 @@ describe('simulated POST /requirements', () => {
   });
 
   it('checks the fields in the order of build_requirement', async () => {
-    const api = await apiAs('examiner');
+    const api = await apiAs('master');
     const cases: [Record<string, unknown>, string][] = [
       [{ ...NEW_ITEM, belt_id: '', kind: 'X' }, 'Campo obrigatório: Faixa'],
       [{ ...NEW_ITEM, belt_id: 'nenhuma', kind: 'X' }, 'Faixa: faixa não encontrada'],
@@ -190,7 +199,7 @@ describe('simulated PUT and DELETE /requirements/{id}', () => {
   });
 
   it('edits every field of an item without answers, also its belt and kind', async () => {
-    const api = await apiAs('examiner');
+    const api = await apiAs('master');
     const saved = await updateRequirement(api, FREE, {
       ...inputOf(stored(FREE)),
       belt_id: CINZA.id,
@@ -203,7 +212,7 @@ describe('simulated PUT and DELETE /requirements/{id}', () => {
   });
 
   it('without an order the item keeps its own', async () => {
-    const api = await apiAs('examiner');
+    const api = await apiAs('master');
     const saved = await updateRequirement(api, FREE, {
       ...inputOf(stored(FREE)),
       sort_order: undefined,
@@ -212,7 +221,7 @@ describe('simulated PUT and DELETE /requirements/{id}', () => {
   });
 
   it('rn017 an item with answers keeps its belt and kind (409); resending them is accepted', async () => {
-    const api = await apiAs('examiner');
+    const api = await apiAs('master');
     const before = { ...stored(ANSWERED) };
     for (const change of [{ belt_id: CINZA.id }, { kind: 'THEORY' as const }]) {
       const error = await failure(
@@ -233,7 +242,7 @@ describe('simulated PUT and DELETE /requirements/{id}', () => {
   });
 
   it('a validation error comes before the 409, and the 404 before both', async () => {
-    const api = await apiAs('examiner');
+    const api = await apiAs('master');
     const invalid = await failure(
       updateRequirement(api, ANSWERED, {
         ...inputOf(stored(ANSWERED)),
@@ -247,7 +256,7 @@ describe('simulated PUT and DELETE /requirements/{id}', () => {
   });
 
   it('rn017 deletes an item without answers and refuses one with answers (409)', async () => {
-    const api = await apiAs('examiner');
+    const api = await apiAs('master');
     await deleteRequirement(api, FREE);
     expect(db.requirements.some((item) => item.id === FREE)).toBe(false);
     const again = await failure(deleteRequirement(api, FREE));

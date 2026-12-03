@@ -1,0 +1,81 @@
+/**
+ * Texts and states of the requirement profiles on the requirements screen (§ 3.2.1, § 6.5,
+ * #144). They only show what the API sent: who may change the items is checked again by the
+ * API (RN017), and its message is the one shown on a refusal.
+ */
+import type { RequirementProfile } from '../../api/types';
+
+/** What the screen shows of a profile: the main one, ready, or a copy or deletion going on. */
+export type ProfileState =
+  'main' | 'ready' | 'copying' | 'copyStalled' | 'deleting' | 'deleteStalled';
+
+export function profileState(profile: RequirementProfile): ProfileState {
+  if (profile.status === 'COPYING') return profile.copy_stalled ? 'copyStalled' : 'copying';
+  if (profile.status === 'DELETING') return profile.delete_stalled ? 'deleteStalled' : 'deleting';
+  return profile.is_main ? 'main' : 'ready';
+}
+
+/** The seal of the main profile (§ 6.5). */
+export const MAIN_PROFILE_SEAL = 'Principal';
+
+/** Why the main profile is read only for an examiner who is not the admin master (RN017). */
+export const MAIN_READ_ONLY =
+  'Somente leitura: só o administrador master altera o perfil principal.';
+/** Why a profile copying is read only (§ 3.2.1). */
+export const COPYING_READ_ONLY = 'Somente leitura até o fim da cópia.';
+/** Why a profile being deleted is read only (§ 3.2.1). */
+export const DELETING_READ_ONLY = 'Somente leitura: o perfil está sendo excluído.';
+
+/** "Copiando… (300 de 692)"; only "Copiando…" while the API has no progress yet. */
+export function copyingLabel(profile: RequirementProfile): string {
+  const { copied_items: copied, total_items: total } = profile;
+  if (total === null) return 'Copiando…';
+  return `Copiando… (${String(copied ?? 0)} de ${String(total)})`;
+}
+
+/**
+ * The seal of the profile's state beside the select (§ 6.5): "Principal", the copy or the
+ * deletion going on or stalled; none for a ready profile that is not the main one.
+ */
+export function profileSeal(profile: RequirementProfile): string | null {
+  switch (profileState(profile)) {
+    case 'main':
+      return MAIN_PROFILE_SEAL;
+    case 'copying':
+      return copyingLabel(profile);
+    case 'copyStalled':
+      return 'Cópia parada';
+    case 'deleting':
+      return 'Excluindo…';
+    case 'deleteStalled':
+      return 'Exclusão parada';
+    case 'ready':
+      return null;
+  }
+}
+
+/** The state in the option of the select, short and without the progress (it changes). */
+const OPTION_STATES: Partial<Record<ProfileState, string>> = {
+  copying: 'copiando',
+  copyStalled: 'cópia parada',
+  deleting: 'excluindo',
+  deleteStalled: 'exclusão parada',
+};
+
+/** Option of the profile select: the name, with the state when it is not ready. */
+export function profileOptionLabel(profile: RequirementProfile): string {
+  const state = OPTION_STATES[profileState(profile)];
+  return state ? `${profile.name} (${state})` : profile.name;
+}
+
+/**
+ * Why the items of the profile are read only on the screen, or null when "Novo requisito",
+ * "Editar" and "Excluir" are offered: the main profile is the admin master's; a profile copying
+ * or being deleted keeps its items as they are (RN017).
+ */
+export function readOnlyReason(profile: RequirementProfile, isMaster: boolean): string | null {
+  if (profile.status === 'COPYING') return COPYING_READ_ONLY;
+  if (profile.status === 'DELETING') return DELETING_READ_ONLY;
+  if (profile.is_main && !isMaster) return MAIN_READ_ONLY;
+  return null;
+}

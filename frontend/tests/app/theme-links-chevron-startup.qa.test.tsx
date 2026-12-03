@@ -272,7 +272,8 @@ describe.each<Scheme>(['light', 'dark'])('reteste #166 no tema %s', (scheme) => 
 
     it('requisitos: "Faixa" e "Tipo" dentro do diálogo "Novo requisito"', async () => {
       installMockApi();
-      const app = await renderApp({ route: paths.requirements, signedInAs: 'examiner' });
+      // "Novo requisito" on the main profile is only the admin master's (RN017, #144).
+      const app = await renderApp({ route: paths.requirements, signedInAs: 'master' });
       await screen.findByRole('heading', { name: 'Requisitos', level: 1 });
       await app.user.click(
         await screen.findByRole('button', { name: 'Novo requisito' }, { timeout: 10000 }),

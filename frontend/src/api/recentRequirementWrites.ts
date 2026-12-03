@@ -11,7 +11,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 
 import { forgetRecentWrites, liveRecentWrites, recordRecentWrite } from './recentWrites';
-import type { Requirement, RequirementFilters } from './types';
+import { MAIN_PROFILE_ID, type Requirement, type RequirementFilters } from './types';
 
 export { RECENT_WRITE_WINDOW_MS } from './recentWrites';
 
@@ -41,8 +41,18 @@ export function compareRequirements(a: Requirement, b: Requirement): number {
   return a.id < b.id ? -1 : 1;
 }
 
+/**
+ * The requirement profile of a list filter or of an item (#144). Absent or blank is the main
+ * profile, as the API reads both.
+ */
+export function profileIdOf(value: { profile_id?: string }): string {
+  const id = value.profile_id;
+  return id === undefined || id === '' ? MAIN_PROFILE_ID : id;
+}
+
 export function matchesFilters(item: Requirement, filters: RequirementFilters): boolean {
   return (
+    profileIdOf(filters) === profileIdOf(item) &&
     (filters.belt_id === undefined || filters.belt_id === item.belt_id) &&
     (filters.kind === undefined || filters.kind === item.kind)
   );
@@ -51,7 +61,7 @@ export function matchesFilters(item: Requirement, filters: RequirementFilters): 
 /**
  * The list of one filter with the recent writes laid over it: deleted ids leave, saved items
  * replace the read ones and leave the lists whose filter they no longer match (an edit that
- * changed the belt or the kind). In a list of one belt, a saved item that matches enters and
+ * changed the belt or the kind; an item never enters another profile's list). In a list of one belt, a saved item that matches enters and
  * the list is put in sheet order. A list without a belt filter is in belt order, which this
  * module does not know: there a saved item only replaces the read one in place.
  */

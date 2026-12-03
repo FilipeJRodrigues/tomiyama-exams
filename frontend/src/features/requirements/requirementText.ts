@@ -46,11 +46,13 @@ export function countSummary(kinds: readonly RequirementKind[]): string {
   return `${total}: ${part(theory, 'THEORY')} e ${part(practice, 'PRACTICE')}`;
 }
 
-/** Empty state of the current filter. */
-export function emptyLabel(kind: RequirementKind | null): string {
-  if (kind === 'THEORY') return 'Nenhum item teórico nesta faixa.';
-  if (kind === 'PRACTICE') return 'Nenhum item prático nesta faixa.';
-  return 'Nenhum item nesta faixa.';
+/**
+ * Empty state of the current filter. In a profile still copying (#144), the belt may just not
+ * have been copied yet.
+ */
+export function emptyLabel(kind: RequirementKind | null, { copying = false } = {}): string {
+  const what = kind === null ? 'item' : `item ${kind === 'THEORY' ? 'teórico' : 'prático'}`;
+  return copying ? `Nenhum ${what} copiado nesta faixa até agora.` : `Nenhum ${what} nesta faixa.`;
 }
 
 /** Longest description kept in a button name or a dialog title. */

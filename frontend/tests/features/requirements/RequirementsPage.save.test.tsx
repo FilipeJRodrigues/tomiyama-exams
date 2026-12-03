@@ -94,6 +94,8 @@ describe('requirements screen, create and edit (§ 6.5)', () => {
           category: 'Vocabulário',
           description: 'Começar',
           expected_answer: 'Hajime',
+          // The profile shown: the main one (#144).
+          profile_id: 'main',
         },
       },
     ]);
@@ -133,6 +135,7 @@ describe('requirements screen, create and edit (§ 6.5)', () => {
       description: 'Hiza guruma',
       expected_answer: null,
       sort_order: 0,
+      profile_id: 'main',
     });
     expect(rowDescriptions()[0]).toBe('Hiza guruma');
   });
@@ -430,7 +433,8 @@ describe('requirements screen, create and edit (§ 6.5)', () => {
 
   it('on the phone the dialog is full screen and the focus goes back to the card', async () => {
     setViewportWidth(390);
-    const { user } = await renderApp({ route: '/requisitos', signedInAs: 'examiner' });
+    // "Editar" on the main profile is only the admin master's (RN017, #144).
+    const { user } = await renderApp({ route: '/requisitos', signedInAs: 'master' });
     await screen.findByRole('list', { name: 'Requisitos' });
     const dialog = await openEdit(user, 'Osoto gari');
     await user.click(within(dialog).getByRole('button', { name: 'Salvar' }));

@@ -28,7 +28,11 @@ const MIN_BORDER = 3;
 
 async function open(route: string, title: string, scheme: Scheme) {
   window.localStorage.setItem(COLOR_SCHEME_KEY, scheme);
-  const rendered = await renderApp({ route, signedInAs: 'examiner' });
+  // "Novo requisito" on the main profile is only the admin master's (RN017, #144).
+  const rendered = await renderApp({
+    route,
+    signedInAs: route === paths.requirements ? 'master' : 'examiner',
+  });
   await screen.findByRole('heading', { name: title, level: 1 });
   expect(document.documentElement).toHaveAttribute('data-mantine-color-scheme', scheme);
   return rendered;

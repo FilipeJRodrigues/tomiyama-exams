@@ -133,7 +133,11 @@ describe('título de página numa linha com selo ou botão (#166, § 6.7, qa)', 
     [paths.requirements, 'Requisitos', 'Novo requisito'],
   ] as const)('%s a 390 px: título e "%s" quebram linha', async (route, h1, action) => {
     setViewportWidth(390);
-    await renderApp({ route, signedInAs: 'examiner' });
+    // "Novo requisito" on the main profile is only the admin master's (RN017, #144).
+    await renderApp({
+      route,
+      signedInAs: route === paths.requirements ? 'master' : 'examiner',
+    });
     const title = await screen.findByRole('heading', { level: 1, name: h1 });
     const row = title.parentElement;
     if (!row) throw new Error('O título deveria estar numa linha.');

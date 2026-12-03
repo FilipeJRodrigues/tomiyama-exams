@@ -13,6 +13,7 @@ export async function startMockWorker(baseUrl: string): Promise<void> {
         includeShowcase: true,
         senseiId: MOCK_USER_IDS.examiner,
         closingDemo: true,
+        requirementProfiles: true,
       }),
     }),
   );

@@ -17,6 +17,7 @@ import {
 } from '../../../src/api/queries';
 import { AppProviders } from '../../../src/app/AppProviders';
 import { createMockAuth } from '../../../src/auth/mockAuth';
+import { MOCK_MASTER_EMAIL } from '../../../src/auth/mockConstants';
 import {
   MOCK_EVENT_IDS,
   createMockDb,
@@ -35,7 +36,8 @@ let db: MockDb;
 
 async function renderHooks() {
   const auth = createMockAuth(null);
-  await auth.signIn({ email: 'pessoa@example.com', password: 'senha-teste', role: 'examiner' });
+  // The admin master: only he changes the items of the main profile (RN017, #144).
+  await auth.signIn({ email: MOCK_MASTER_EMAIL, password: 'senha-teste', role: 'examiner' });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
   });

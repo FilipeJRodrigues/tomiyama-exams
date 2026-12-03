@@ -208,7 +208,8 @@ describe('requirements screen (§ 6.5)', () => {
         fail ? HttpResponse.json({ message: 'Falha simulada' }, { status: 500 }) : undefined,
       ),
     );
-    const { user } = await renderApp({ route: '/requisitos', signedInAs: 'examiner' });
+    // The master, who would have "Novo requisito" on the main profile (RN017, #144).
+    const { user } = await renderApp({ route: '/requisitos', signedInAs: 'master' });
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Não foi possível carregar as faixas');
     expect(screen.queryByRole('button', { name: 'Novo requisito' })).not.toBeInTheDocument();
@@ -270,7 +271,8 @@ describe('requirements screen (§ 6.5)', () => {
 
   it('shows cards on the phone (390 px), each with its buttons', async () => {
     setViewportWidth(390);
-    await renderApp({ route: '/requisitos', signedInAs: 'examiner' });
+    // The buttons on the main profile are only the admin master's (RN017, #144).
+    await renderApp({ route: '/requisitos', signedInAs: 'master' });
     const list = await screen.findByRole('list', { name: 'Requisitos' });
     const cards = within(list).getAllByRole('listitem');
     expect(

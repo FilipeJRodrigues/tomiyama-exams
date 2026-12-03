@@ -1,27 +1,43 @@
 import { Alert, Button, Group, Modal, NativeSelect, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconCircleCheck, IconPlus } from '@tabler/icons-react';
+import { IconAlertTriangle, IconCircleCheck, IconPlus } from '@tabler/icons-react';
 import { useEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 
 import {
+  MSG_PROFILE_NOT_FOUND,
   compareRequirements,
+  profileIdOf,
   useBelts,
   useCreateRequirement,
   useDeleteRequirement,
+  useRequirementProfileReread,
+  useRequirementProfiles,
   useRequirements,
   useUpdateRequirement,
 } from '../../api/queries';
-import type { Belt, Requirement, RequirementInput, RequirementKind } from '../../api/types';
+import {
+  MAIN_PROFILE,
+  MAIN_PROFILE_ID,
+  type Belt,
+  type Requirement,
+  type RequirementInput,
+  type RequirementKind,
+  type RequirementProfile,
+  type RequirementProfileStatus,
+} from '../../api/types';
 import { PageTitle } from '../../app/PageTitle';
 import { MOBILE_QUERY } from '../../app/breakpoints';
+import { useAuth } from '../../auth/useAuth';
 import { useSendLock } from '../../lib/sendLock';
 import { sortBelts } from '../belts/beltText';
 import { focusIfLost } from '../exam/focus';
 import { LoadError, LoadingState } from '../students/screenStates';
 import { useRetryFocus } from '../students/useRetryFocus';
 import { DeleteRequirementDialog } from './DeleteRequirementDialog';
+import { ProfilePicker } from './ProfilePicker';
 import { RequirementForm } from './RequirementForm';
 import { RequirementsCards, RequirementsTable } from './RequirementsList';
+import { readOnlyReason } from './profileText';
 import {
   KIND_OPTIONS,
   formValuesOf,
@@ -38,9 +54,27 @@ const KIND_FILTER_OPTIONS = [{ value: '', label: 'Todos' }, ...KIND_OPTIONS];
 interface EditorState {
   /** `null`: a new item. */
   requirement: Requirement | null;
+  /**
+   * The profile of the item, or of the new one: the one shown when the dialog opened. A new
+   * try after the profile went away goes to it again (and the API refuses), never to the
+   * profile the screen went back to.
+   */
+  profileId: string;
   opened: boolean;
   /** New key on every opening: the form starts again from the item (or blank). */
   key: number;
+}
+
+/** The profile shown and its status, as the last render saw them. */
+interface SeenProfile {
+  id: string;
+  status: RequirementProfileStatus;
+}
+
+/** Whether the items of the profile are offered for change (see `readOnlyReason`). */
+interface ShownProfile {
+  id: string;
+  editable: boolean;
 }
 
 interface DeleteState {
@@ -84,17 +118,49 @@ function Filters({ belts, beltId, kind, onBelt, onKind }: FiltersProps) {
 }
 
 /**
- * § 6.5 requirements screen (examiners): the items of one belt in sheet order, filtered by
- * belt (default Branca/Cinza) and kind, with create, edit and delete dialogs (RN017, checked
- * by the API; its messages are shown as they come).
+ * § 6.5 requirements screen (examiners): the items of one profile (default: the main one,
+ * #144) and one belt in sheet order, filtered by belt (default Branca/Cinza) and kind, with
+ * create, edit and delete dialogs (RN017, checked by the API; its messages are shown as they
+ * come). The main profile is read only for who is not the admin master, and a profile copying
+ * or being deleted for everyone; a copy going on is read again every few seconds.
  */
 export function RequirementsPage() {
+  const { user } = useAuth();
+  const isMaster = user?.isMaster ?? false;
   const belts = useBelts();
+  const profiles = useRequirementProfiles();
   const isMobile = useMediaQuery(MOBILE_QUERY, false, { getInitialValueInEffect: false });
+  const [chosenProfileId, setChosenProfileId] = useState<string>(MAIN_PROFILE_ID);
+  /** The chosen profile went away: the notice, until another profile is chosen or it closes. */
+  const [profileGone, setProfileGone] = useState(false);
   const [chosenBeltId, setChosenBeltId] = useState<string | null>(null);
   const [kind, setKind] = useState<RequirementKind | null>(null);
   const beltId = chosenBeltId ?? (belts.data ? defaultBeltId(belts.data) : undefined);
-  const requirements = useRequirements({ belt_id: beltId, kind: kind ?? undefined }, !!beltId);
+
+  // Until the profiles come (or if they fail), the main one: its list needs no wait.
+  const profileOptions: readonly RequirementProfile[] = profiles.data ?? [MAIN_PROFILE];
+  const chosenProfile = profileOptions.find((item) => item.id === chosenProfileId);
+  const mainProfile = profileOptions.find((item) => item.id === MAIN_PROFILE_ID) ?? MAIN_PROFILE;
+  // The chosen profile is no longer among the profiles: another examiner deleted it (a 404 of
+  // its list or of its reread takes it out, see `useRequirements`). The screen goes back to the
+  // main one for good, with the notice: a late list that still has it does not bring it back.
+  // (Profiles not there at all, as while they load again after the cache was emptied, are not
+  // proof of anything: the main one is shown meanwhile.)
+  if (
+    profiles.data !== undefined &&
+    chosenProfile === undefined &&
+    chosenProfileId !== MAIN_PROFILE_ID
+  ) {
+    setChosenProfileId(MAIN_PROFILE_ID);
+    setProfileGone(true);
+  }
+  const profile = chosenProfile ?? mainProfile;
+  const editable = readOnlyReason(profile, isMaster) === null;
+  useRequirementProfileReread(profile.id, profile.status === 'COPYING' && !profile.copy_stalled);
+  const requirements = useRequirements(
+    { profile_id: profile.id, belt_id: beltId, kind: kind ?? undefined },
+    !!beltId,
+  );
 
   const create = useCreateRequirement();
   const update = useUpdateRequirement();
@@ -103,9 +169,27 @@ export function RequirementsPage() {
   const [deleting, setDeleting] = useState<DeleteState | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // A copy that ends while the screen shows it is announced: the items may be changed now.
+  const [seenProfile, setSeenProfile] = useState<SeenProfile>({
+    id: profile.id,
+    status: profile.status,
+  });
+  if (seenProfile.id !== profile.id || seenProfile.status !== profile.status) {
+    if (
+      seenProfile.id === profile.id &&
+      seenProfile.status === 'COPYING' &&
+      profile.status === 'READY'
+    ) {
+      setNotice(`Cópia do perfil “${profile.name}” concluída.`);
+    }
+    setSeenProfile({ id: profile.id, status: profile.status });
+  }
+
   const titleRef = useRef<HTMLHeadingElement>(null);
   // Also waits for the requirements, read once the belts come.
   const retryFocus = useRetryFocus([belts, requirements], titleRef);
+  const profileSelectRef = useRef<HTMLSelectElement>(null);
+  const profilesRetryFocus = useRetryFocus([profiles], profileSelectRef);
   const newButtonRef = useRef<HTMLButtonElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   const deleteRef = useRef<HTMLDivElement>(null);
@@ -127,6 +211,32 @@ export function RequirementsPage() {
     if (lastAction.current) focusIfLost(actionButton(lastAction.current));
   }, [isMobile]);
 
+  // The list, its row buttons and "Novo requisito" change with the profile shown and with what
+  // it allows (another profile chosen, the chosen one gone, a copy that ended, a deletion that
+  // started): a focus lost with them goes to the title (§ 6.7). Only on such a change, never on
+  // the first load; a focus the user has elsewhere (the select) stays.
+  const shownProfile = useRef<ShownProfile>({ id: profile.id, editable });
+  useEffect(() => {
+    const before = shownProfile.current;
+    if (before.id === profile.id && before.editable === editable) return;
+    shownProfile.current = { id: profile.id, editable };
+    focusIfLost(titleRef.current);
+  });
+
+  const chooseProfile = (profileId: string) => {
+    setNotice(null);
+    setProfileGone(false);
+    setChosenProfileId(profileId);
+  };
+
+  const closeProfileGone = () => {
+    setProfileGone(false);
+    // The close button went away with the notice.
+    window.setTimeout(() => {
+      focusIfLost(titleRef.current);
+    }, 0);
+  };
+
   const rememberAction = (event: FocusEvent<HTMLDivElement>) => {
     const key = event.target.getAttribute(ACTION_ATTRIBUTE);
     if (key) lastAction.current = key;
@@ -139,7 +249,12 @@ export function RequirementsPage() {
     editorLock.release();
     createdId.current = null;
     openings.current += 1;
-    setEditor({ requirement, opened: true, key: openings.current });
+    setEditor({
+      requirement,
+      profileId: requirement ? profileIdOf(requirement) : profile.id,
+      opened: true,
+      key: openings.current,
+    });
   };
 
   const closeEditor = () => {
@@ -186,7 +301,7 @@ export function RequirementsPage() {
       onError: editorLock.release,
     };
     if (current) update.mutate({ id: current.id, input }, done);
-    else create.mutate(input, done);
+    else create.mutate({ ...input, profile_id: editor.profileId }, done);
   };
 
   const openDelete = (requirement: Requirement) => {
@@ -235,6 +350,7 @@ export function RequirementsPage() {
 
   let content: ReactNode;
   let filters: ReactNode = null;
+  let picker: ReactNode = null;
   if (belts.data === undefined && belts.isError) {
     content = (
       <LoadError
@@ -250,6 +366,28 @@ export function RequirementsPage() {
   } else if (!beltId) {
     content = <Text>Nenhuma faixa cadastrada.</Text>;
   } else {
+    picker = (
+      <ProfilePicker
+        profiles={profileOptions}
+        profile={profile}
+        isMaster={isMaster}
+        onChange={chooseProfile}
+        selectRef={profileSelectRef}
+        loadError={
+          profiles.data === undefined &&
+          profiles.isError && (
+            <LoadError
+              compact
+              title="Não foi possível carregar os perfis de requisitos"
+              error={profiles.error}
+              retrying={profiles.isFetching}
+              onRetry={() => void profiles.refetch()}
+              retryFocus={profilesRetryFocus}
+            />
+          )
+        }
+      />
+    );
     filters = (
       <Filters
         belts={belts.data}
@@ -272,7 +410,7 @@ export function RequirementsPage() {
     } else if (requirements.data === undefined) {
       content = <LoadingState label="Carregando requisitos…" />;
     } else if (requirements.data.length === 0) {
-      content = <Text>{emptyLabel(kind)}</Text>;
+      content = <Text>{emptyLabel(kind, { copying: profile.status === 'COPYING' })}</Text>;
     } else {
       const items = [...requirements.data].sort(compareRequirements);
       const List = isMobile ? RequirementsCards : RequirementsTable;
@@ -284,8 +422,7 @@ export function RequirementsPage() {
           <List
             requirements={items}
             labelledBy={TITLE_ID}
-            onEdit={openEditor}
-            onDelete={openDelete}
+            actions={editable ? { onEdit: openEditor, onDelete: openDelete } : undefined}
           />
         </Stack>
       );
@@ -301,7 +438,7 @@ export function RequirementsPage() {
         <PageTitle order={1} size="h2" id={TITLE_ID} ref={titleRef} tabIndex={-1}>
           Requisitos
         </PageTitle>
-        {beltId && belts.data && (
+        {beltId && belts.data && editable && (
           <Button
             ref={newButtonRef}
             leftSection={<IconPlus size={18} aria-hidden />}
@@ -326,6 +463,21 @@ export function RequirementsPage() {
           {notice}
         </Alert>
       )}
+      {profileGone && (
+        <Alert
+          color="orange"
+          variant="light"
+          role="alert"
+          icon={<IconAlertTriangle aria-hidden />}
+          title={MSG_PROFILE_NOT_FOUND}
+          withCloseButton
+          closeButtonLabel="Fechar aviso"
+          onClose={closeProfileGone}
+        >
+          O perfil escolhido pode ter sido excluído. A lista mostra agora o perfil principal.
+        </Alert>
+      )}
+      {picker}
       {filters}
       {content}
       <Modal
