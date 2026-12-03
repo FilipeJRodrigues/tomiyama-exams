@@ -28,7 +28,7 @@ import {
   updateInputOf,
   type EventFormValues,
 } from './eventFormModel';
-import { statusChangeTexts } from './eventStatusChange';
+import { statusChangeNotice } from './eventStatusChange';
 import { ACTION_ATTRIBUTE, actionButton, actionKey } from './rowActions';
 
 const TITLE_ID = 'events-title';
@@ -55,8 +55,9 @@ interface StatusState {
 /**
  * § 6.5 events screen (examiners): the events from the most recent to the oldest, with create,
  * edit (name and status; a closed event may be reopened; the date never changes), "Encerrar" /
- * "Reabrir" (a confirmation of the status alone) and delete dialogs. RN016 is checked by the
- * API; its messages are shown as they come.
+ * "Reabrir" (a confirmation of the status alone; with exams in progress, the closing that removes
+ * their attendances, #211) and delete dialogs. RN016 is checked by the API; its messages are
+ * shown as they come.
  */
 export function EventsPage() {
   const events = useEvents();
@@ -81,6 +82,12 @@ export function EventsPage() {
   const createdId = useRef<string | null>(null);
   /** Last row button with the focus, to find it again after a change of layout. */
   const lastAction = useRef<string | null>(null);
+  /**
+   * The element of the list with the focus (a row button, the table region), or `null` once
+   * the focus left the list. An element taken off the screen fires no blur that reaches React,
+   * so it stays here, out of the document: the list took the focus away with it.
+   */
+  const listFocus = useRef<Element | null>(null);
   /** Each dialog's lock: also held while it closes after a request that worked (#88). */
   const editorLock = useSendLock();
   const deleteLock = useSendLock();
@@ -93,9 +100,28 @@ export function EventsPage() {
     if (lastAction.current) focusIfLost(actionButton(lastAction.current));
   }, [isMobile]);
 
-  const rememberAction = (event: FocusEvent<HTMLDivElement>) => {
+  // The list changed (a reload, an event deleted elsewhere, the 404 of a read that arrived after
+  // its dialog closed, #211) or its layout did, and the element with the focus left the screen:
+  // the focus fell on the page and goes to the title (§ 6.7). After the effect above, which
+  // gives a row button its focus back in the other layout. A focus the examiner put elsewhere
+  // stays (`focusIfLost`).
+  useEffect(() => {
+    const focused = listFocus.current;
+    if (focused === null || focused.isConnected) return;
+    listFocus.current = null;
+    focusIfLost(titleRef.current);
+  }, [events.data, isMobile]);
+
+  const listFocused = (event: FocusEvent<HTMLDivElement>) => {
+    listFocus.current = event.target;
     const key = event.target.getAttribute(ACTION_ATTRIBUTE);
     if (key) lastAction.current = key;
+  };
+
+  /** The focus went to a dialog, another control or out of the window: not the list's now. */
+  const listBlurred = (event: FocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget;
+    if (!(next instanceof Node && event.currentTarget.contains(next))) listFocus.current = null;
   };
 
   const openEditor = (event: ExamEvent | null) => {
@@ -193,8 +219,9 @@ export function EventsPage() {
     setChanging((current) => current && { ...current, opened: false });
   };
 
-  const statusChanged = (saved: ExamEvent) => {
-    setNotice(statusChangeTexts(saved.status).done);
+  /** "Evento encerrado." (with the attendances the closing removed, #211) or "… reaberto.". */
+  const statusChanged = (saved: ExamEvent, removedCount: number) => {
+    setNotice(statusChangeNotice(saved.status, removedCount));
     closeStatusChange();
   };
 
@@ -234,7 +261,7 @@ export function EventsPage() {
     const items = [...events.data].sort(compareEvents);
     const List = isMobile ? EventsCards : EventsTable;
     content = (
-      <Stack gap="sm" onFocus={rememberAction}>
+      <Stack gap="sm" onFocus={listFocused} onBlur={listBlurred}>
         <List
           events={items}
           labelledBy={TITLE_ID}

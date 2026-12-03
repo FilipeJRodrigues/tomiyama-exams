@@ -161,6 +161,40 @@ export interface ExamView extends Exam {
 }
 
 /**
+ * `GET /events/{id}/exams?include=marked_count` item (#211): the exam of the list plus the number
+ * of its marks, read for the window "Encerrar evento e remover presenças" (§ 6.5).
+ */
+export interface ExamWithMarkCount extends ExamView {
+  /**
+   * Marks of an exam in progress (certas e erradas), the `summary.THEORY.marked` +
+   * `summary.PRACTICE.marked` of its sheet; `null` for a decided exam. Absent from an API of
+   * before #211 still answering during its deploy (it ignores `include`): unknown, as `null`.
+   */
+  marked_count?: number | null;
+}
+
+/** One attendance of `POST /events/{id}/close`: a student and the exam in progress shown. */
+export interface AttendanceToRemove {
+  student_id: string;
+  /** The `id` of the exam in `GET /events/{id}/exams?include=marked_count`. */
+  exam_id: string;
+}
+
+/**
+ * Body of `POST /events/{id}/close` (RN016, RN020, #211): the exact list of the students whose
+ * exam is in progress, as the window showed them (up to 33; empty when there is none).
+ */
+export interface CloseEventInput {
+  remove_attendance_of: AttendanceToRemove[];
+}
+
+/** 200 of `POST /events/{id}/close`: the event, now closed, and the attendances removed. */
+export interface CloseEventResult {
+  event: ExamEvent;
+  removed_count: number;
+}
+
+/**
  * `source` of a history entry: the student's graduation when the attendance was confirmed,
  * the one the decision checks.
  */

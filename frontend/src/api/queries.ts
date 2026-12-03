@@ -5,6 +5,7 @@ import {
   useMutationState,
   useQuery,
   useQueryClient,
+  type FetchStatus,
   type MutationStatus,
   type QueryClient,
 } from '@tanstack/react-query';
@@ -24,6 +25,8 @@ import type {
   AnswerResult,
   Belt,
   BeltInput,
+  CloseEventInput,
+  CloseEventResult,
   ConfirmAttendanceInput,
   DecisionInput,
   DecisionOutcome,
@@ -33,6 +36,7 @@ import type {
   ExamNotice,
   ExamSheet,
   ExamView,
+  ExamWithMarkCount,
   Examiner,
   LogoMeta,
   LogoSlot,
@@ -71,6 +75,13 @@ export const queryKeys = {
   /** Under `eventExams`: reloading the event's exams also reloads the open exam sheet. */
   examSheet: (eventId: string, studentId: string) =>
     ['events', eventId, 'exams', studentId] as const,
+  /**
+   * `GET /events/{id}/exams?include=marked_count` (#211), the list of the closing with removals.
+   * Its own key, not under `events`: its answer has `marked_count`, which the list of the exam
+   * day does not; and no reload of the events (or of the event's exams) reaches it while the
+   * window shows it. The closing reloads it itself.
+   */
+  eventExamsWithMarks: (eventId: string) => ['eventExamsWithMarks', eventId] as const,
   examiners: ['examiners'] as const,
   settings: ['settings'] as const,
   /**
@@ -195,6 +206,29 @@ function eventExamsPath(eventId: string): string {
 
 export function listEventExams(api: ApiClient, eventId: string): Promise<ExamView[]> {
   return api.get<ExamView[]>(eventExamsPath(eventId));
+}
+
+/**
+ * `GET /events/{id}/exams?include=marked_count` (#211): the same list, by student name, with the
+ * number of marks of each exam in progress (`null` in the decided ones), read consistently.
+ */
+export function listEventExamsWithMarks(
+  api: ApiClient,
+  eventId: string,
+): Promise<ExamWithMarkCount[]> {
+  return api.get<ExamWithMarkCount[]>(eventExamsPath(eventId), { include: 'marked_count' });
+}
+
+/**
+ * `POST /events/{id}/close` (RN016, RN020, #211): closes the open event removing, in the same
+ * write, the attendance of each student of the list (all or nothing).
+ */
+export function closeEventRemoving(
+  api: ApiClient,
+  id: string,
+  input: CloseEventInput,
+): Promise<CloseEventResult> {
+  return api.post<CloseEventResult>(`${eventPath(id)}/close`, input);
 }
 
 export function confirmAttendance(
@@ -564,6 +598,90 @@ export function useEventInProgressCount(eventId: string): InProgressCount {
         };
   setCounted({ eventId, result });
   return result;
+}
+
+/** What the closing with removals knows of the exams in progress of the event (#211). */
+export type PendingAttendances =
+  | { state: 'loading' }
+  /** The read failed after its retries: the window offers "Tentar de novo". */
+  | { state: 'failed'; error: unknown }
+  /** The exams in progress, in the API order (by student name); maybe none. */
+  | { state: 'ready'; exams: readonly ExamWithMarkCount[] };
+
+export interface PendingAttendancesRead {
+  list: PendingAttendances;
+  /** The read on its way (`fetching` also during "Tentar de novo"), for `useRetryFocus`. */
+  fetchStatus: FetchStatus;
+  /** "Tentar de novo" after a failed read. */
+  retry: () => void;
+}
+
+const NO_RETRY = () => undefined;
+
+/**
+ * The exams in progress of an event with their marks, read for the window "Encerrar evento e
+ * remover presenças" (§ 6.5, RN016, RN020, #211): `GET /events/{id}/exams?include=marked_count`
+ * goes to the API whenever the caller mounts (the second step of the window), and a cached
+ * answer never stands in for it (`isFetchedAfterMount`). Mount it once per entry in the step.
+ *
+ * The first answer that works stays, and the read stops there (`enabled` turns false): the list
+ * on the screen is the list the `POST` sends, and it never changes under the examiner (no reload
+ * on focus or reconnection). If the situation changed meanwhile, the API refuses the closing
+ * ("A lista de alunos com exame em andamento mudou…"). A failed read waits for "Tentar de novo"
+ * (`retry`). A 404 "Evento não encontrado" (the event deleted after the first step) is final: the
+ * event is recorded as gone, so it leaves the events list and a late read does not bring it back,
+ * and its exams reload (as the 404 of the closing itself, `useCloseEventRemoving`); the window
+ * shows the API's message and only "Fechar".
+ */
+export function usePendingAttendances(eventId: string): PendingAttendancesRead {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const key = hashKey(queryKeys.eventExamsWithMarks(eventId));
+  const [read, setRead] = useState<{
+    key: string;
+    exams: readonly ExamWithMarkCount[];
+  } | null>(null);
+  const done = read?.key === key;
+  const query = useQuery({
+    queryKey: queryKeys.eventExamsWithMarks(eventId),
+    queryFn: async () => {
+      try {
+        return await listEventExamsWithMarks(api, eventId);
+      } catch (error) {
+        // Once per failed read (a 4xx is not retried), also when the window closed meanwhile.
+        // Never this query's own key: invalidating it here would cancel this read and start
+        // another one.
+        if (isEventNotFound(error)) {
+          applyConfirmedEventWrite(queryClient, eventId, null);
+          void queryClient.invalidateQueries({ queryKey: queryKeys.eventExams(eventId) });
+        }
+        throw error;
+      }
+    },
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    enabled: !done,
+  });
+  if (done) {
+    return { list: { state: 'ready', exams: read.exams }, fetchStatus: 'idle', retry: NO_RETRY };
+  }
+  const retry = () => {
+    void query.refetch();
+  };
+  if (!query.isFetchedAfterMount) {
+    return { list: { state: 'loading' }, fetchStatus: query.fetchStatus, retry };
+  }
+  if (query.isError || query.data === undefined) {
+    return {
+      list: { state: 'failed', error: query.error },
+      fetchStatus: query.fetchStatus,
+      retry,
+    };
+  }
+  const exams = query.data.filter((exam) => exam.status === 'IN_PROGRESS');
+  setRead({ key, exams });
+  return { list: { state: 'ready', exams }, fetchStatus: 'idle', retry: NO_RETRY };
 }
 
 export interface ExamSheetOptions {
@@ -1255,8 +1373,16 @@ function applyConfirmedEventWrite(
   void queryClient.invalidateQueries({ predicate: (query) => isExamNoticesKey(query.queryKey) });
 }
 
-/** The 404 of `PUT`/`DELETE /events/{id}` when the event does not exist. */
+/** The 404 of the routes under `/events/{id}` when the event does not exist. */
 const MSG_EVENT_NOT_FOUND = 'Evento não encontrado';
+
+/**
+ * The API answered 404 "Evento não encontrado": the event no longer exists (another examiner
+ * deleted it). Sending or reading again under it cannot work.
+ */
+export function isEventNotFound(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.message === MSG_EVENT_NOT_FOUND;
+}
 
 /**
  * A refusal of an edit or a deletion. 404 "Evento não encontrado": the event no longer exists
@@ -1300,6 +1426,81 @@ export function useUpdateEvent() {
     },
     onError: (error, { id }) => {
       reloadEventsOnConflict(queryClient, id, error);
+    },
+  });
+}
+
+/** The 409s of `POST /events/{id}/close` after which a new try cannot work (#211). */
+export const MSG_IN_PROGRESS_LIST_CHANGED =
+  'A lista de alunos com exame em andamento mudou. Confira de novo antes de encerrar.';
+export const MSG_EVENT_ALREADY_CLOSED = 'O evento já está encerrado.';
+
+/**
+ * A refusal of `POST /events/{id}/close` that says the situation changed (#211): the list of
+ * exams in progress is no longer the one sent (409 "A lista … mudou"), the event is already
+ * closed (409) or gone (404), or the API refuses the list itself (400, as more than 33). Sending
+ * the same list again cannot work: the window shows the message and only "Fechar", and the lists
+ * reload. The other refusals (409 "Outra alteração está em andamento. Tente de novo.", 503, the
+ * network) may be sent again.
+ */
+export function isClosingRemovalOutdated(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status === 404 || error.status === 400) return true;
+  return (
+    error.status === 409 &&
+    (error.message === MSG_IN_PROGRESS_LIST_CHANGED || error.message === MSG_EVENT_ALREADY_CLOSED)
+  );
+}
+
+export interface CloseEventRemovingVariables {
+  id: string;
+  input: CloseEventInput;
+}
+
+/**
+ * `POST /events/{id}/close` (§ 6.5, RN016, RN020, #211): closes the event removing the attendances
+ * of the list. On the 200, the closed event is recorded and laid over the events list (as a
+ * `PUT` that closes it); the removed exams leave the cached list of the event and their cached
+ * sheets are forgotten, so the exam day shows those students as before the attendance at once;
+ * then the events, the event's exams (with its sheets), the students (free again, RN005) and the
+ * list with the marks reload. A refusal that says the situation changed
+ * (`isClosingRemovalOutdated`) reloads the same lists, so the window opened again shows the new
+ * list; an event that no longer exists is recorded as gone.
+ */
+export function useCloseEventRemoving() {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  /** The students and the list with the marks (the event's exams: by the caller). */
+  const reloadStudents = (id: string) => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.eventExamsWithMarks(id) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.allStudents });
+  };
+  return useMutation({
+    mutationFn: ({ id, input }: CloseEventRemovingVariables) => closeEventRemoving(api, id, input),
+    onSuccess: ({ event }, { id, input }) => {
+      const removed = input.remove_attendance_of;
+      const examIds = new Set(removed.map((attendance) => attendance.exam_id));
+      queryClient.setQueryData<ExamView[]>(queryKeys.eventExams(id), (current) =>
+        current?.filter((exam) => !examIds.has(exam.id)),
+      );
+      for (const { student_id: studentId } of removed) {
+        queryClient.removeQueries({ queryKey: queryKeys.examSheet(id, studentId), exact: true });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.student(studentId) });
+      }
+      // Also reloads the event's exams and the sheets under them (`edited`).
+      applyConfirmedEventWrite(queryClient, event.id, event, { edited: true });
+      reloadStudents(id);
+    },
+    onError: (error, { id }) => {
+      if (!isClosingRemovalOutdated(error)) return;
+      if (isEventNotFound(error)) {
+        applyConfirmedEventWrite(queryClient, id, null);
+      } else {
+        // Exact: `['events']` is also the prefix of the event exams and the exam sheets.
+        void queryClient.invalidateQueries({ queryKey: queryKeys.events, exact: true });
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.eventExams(id) });
+      reloadStudents(id);
     },
   });
 }

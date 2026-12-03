@@ -3,7 +3,8 @@
  * that opens the confirmation (events list, exam day) and by `ChangeEventStatusDialog`.
  *
  * The effects written here (attendance and marking blocked; no closing with exams in progress,
- * RN008a, #198) are the API's rules; the screen only tells them, the API applies them.
+ * RN008a, #198, unless the attendances are removed with it, RN020, #211) are the API's rules;
+ * the screen only tells them, the API applies them.
  */
 import { ApiError } from '../../api/client';
 import type { EventStatus, ExamEvent } from '../../api/types';
@@ -91,4 +92,75 @@ export function isClosingRefusal(error: unknown): boolean {
     error.status === 409 &&
     error.message.startsWith(CLOSING_REFUSAL_START)
   );
+}
+
+/*
+ * Closing with exams in progress, removing their attendances (§ 6.5, RN016, RN020, #211;
+ * decision of 2026-12-02). The first step keeps the refusal above and offers "Encerrar mesmo
+ * assim", which only leads to the second step: the list of the students whose attendance goes.
+ */
+
+/** Button of the first step that leads to the second one (nothing is sent yet). */
+export const CLOSE_ANYWAY = 'Encerrar mesmo assim';
+
+/** Title of the second step. */
+export const CLOSE_REMOVING_TITLE = 'Encerrar evento e remover presenças';
+
+/** What the second step says above its list. */
+export const CLOSE_REMOVING_TEXT =
+  'Estes alunos estão com o exame em andamento. Ao encerrar, a presença deles será removida e o andamento do exame será perdido.';
+
+/** The second step read the list and no exam is in progress any more (decided or removed). */
+export const NO_PENDING_ATTENDANCE = 'Nenhum aluno está mais com o exame em andamento.';
+
+/** Title of the error when the second step cannot read its list. */
+export const PENDING_LOAD_FAILURE = 'Não foi possível carregar os alunos com exame em andamento';
+
+/**
+ * How long the buttons of the second step ignore an activation after they appear (decision of
+ * 2026-12-02): the second click of a double click, or a repeated Enter, on "Encerrar mesmo assim"
+ * lands on the button that takes its place, and must neither close the dialog nor remove the
+ * attendances before the examiner sees the list.
+ */
+export const SECOND_STEP_ACTIVATION_DELAY_MS = 500;
+
+/**
+ * Attendances the API removes in one closing (`POST /events/{id}/close`, one transaction). The
+ * API refuses more with the message below; the window says it before sending.
+ */
+export const MAX_REMOVALS_ON_CLOSE = 33;
+
+/** The 400 of the API for a list above `MAX_REMOVALS_ON_CLOSE`, in its words. */
+export const TOO_MANY_REMOVALS = `Não é possível remover mais de ${String(MAX_REMOVALS_ON_CLOSE)} presenças ao encerrar o evento. Decida ou remova a presença de alguns alunos primeiro.`;
+
+/**
+ * "nenhuma marcação", "1 marcação", "N marcações". Unknown gives no text (only the name shows):
+ * `null`, and also absent (`undefined`), as from an API of before #211 still answering while it
+ * is deployed, which ignores `include=marked_count`.
+ */
+export function markCountLabel(count: number | null | undefined): string | null {
+  if (count === null || count === undefined) return null;
+  if (count === 0) return 'nenhuma marcação';
+  if (count === 1) return '1 marcação';
+  return `${String(count)} marcações`;
+}
+
+/** The destructive button: "Encerrar e remover 1 presença" / "… N presenças". */
+export function closeRemovingLabel(count: number): string {
+  return count === 1
+    ? 'Encerrar e remover 1 presença'
+    : `Encerrar e remover ${String(count)} presenças`;
+}
+
+/**
+ * The notice once the API saved the change: "Evento encerrado." or "Evento reaberto.", and,
+ * after a closing that removed attendances, "Evento encerrado. 1 presença removida." /
+ * "… N presenças removidas.".
+ */
+export function statusChangeNotice(status: EventStatus, removedCount: number): string {
+  const done = statusChangeTexts(status).done;
+  if (removedCount <= 0) return done;
+  const removed =
+    removedCount === 1 ? '1 presença removida.' : `${String(removedCount)} presenças removidas.`;
+  return `${done} ${removed}`;
 }

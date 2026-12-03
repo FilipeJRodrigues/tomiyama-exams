@@ -46,7 +46,7 @@ import {
   nextStatus,
   statusChangeButtonText,
   statusChangeLabel,
-  statusChangeTexts,
+  statusChangeNotice,
 } from '../events/eventStatusChange';
 import { focusIfLost, focusIsLost } from '../exam/focus';
 import { TOUCH_TARGET } from '../exam/touch';
@@ -956,9 +956,18 @@ export function ExamDayPage() {
     setChanging((current) => current && { ...current, opened: false });
   };
 
-  const statusChanged = (saved: ExamEvent) => {
-    setNotice({ eventId: saved.id, text: statusChangeTexts(saved.status).done });
+  /** "Evento encerrado." (with the attendances the closing removed, #211) or "… reaberto.". */
+  const statusChanged = (saved: ExamEvent, removedCount: number) => {
+    setNotice({ eventId: saved.id, text: statusChangeNotice(saved.status, removedCount) });
     closeStatusChange();
+  };
+
+  /**
+   * Exams this session saw go away (RN020): removed from a row, or by the closing that removed
+   * the attendances (#211). Their rows go back to how they were before the attendance at once.
+   */
+  const examsGone = (examIds: readonly string[]) => {
+    setRemovedExams((current) => new Set([...current, ...examIds]));
   };
 
   /**
@@ -1077,9 +1086,7 @@ export function ExamDayPage() {
               }));
             }}
             removed={removedExams}
-            onExamsGone={(examIds) => {
-              setRemovedExams((current) => new Set([...current, ...examIds]));
-            }}
+            onExamsGone={examsGone}
           />
         ) : missing ? (
           <MissingEvent />
@@ -1103,6 +1110,7 @@ export function ExamDayPage() {
         fullScreen={isMobile}
         onClose={closeStatusChange}
         onChanged={statusChanged}
+        onExamsGone={examsGone}
         onClosed={statusChangeClosed}
       />
     </Stack>

@@ -19,6 +19,12 @@
  * 5. reabrir não muda: não lê exames e mantém o texto.
  * Os casos marcados "guarda" passam hoje e não podem quebrar com a correção.
  * Issue: #198
+ *
+ * Atualização (#211, decisão do responsável de 2026-12-02): com N > 0, o item 2 passa a ser o
+ * aviso com o texto da API, "Cancelar" (com o foco) e "Encerrar mesmo assim", que não envia nada e
+ * só leva à confirmação que lista os alunos e remove as presenças deles (`POST /events/{id}/close`).
+ * A proteção do defeito continua: com exames em andamento, nenhum "Encerrar" comum (nem
+ * desabilitado), nenhum `PUT`, e o aluno nunca fica preso sem aviso.
  */
 import type { QueryClient } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -187,22 +193,44 @@ function loadingShown(dialog: HTMLElement): boolean {
   );
 }
 
+const CLOSE_ANYWAY = 'Encerrar mesmo assim';
+
 /**
- * Only "Fechar" is offered: every button of the dialog is named "Fechar" (the X of the title and
- * the visible one), and one of them shows the text. No "Encerrar" (not even disabled), no
- * "Cancelar".
+ * Every write under `/events/…` (#211): the `PUT` of the event and also the `POST` of the closing
+ * that removes the attendances, which `recordRequests` does not see.
  */
-function expectOnlyClose(dialog: HTMLElement) {
+function recordAllWrites(): string[] {
+  const sent: string[] = [];
+  server.use(
+    http.all(`${EVENTS_URL}/*`, ({ request }) => {
+      if (request.method !== 'GET') sent.push(`${request.method} ${request.url}`);
+      return undefined;
+    }),
+  );
+  return sent;
+}
+
+/**
+ * With exams in progress (#211): besides the X of the title ("Fechar"), only "Cancelar", with the
+ * focus, and "Encerrar mesmo assim", in this order. No "Encerrar" of the common closing (not even
+ * disabled): it is what sent the `PUT` that left the students held.
+ */
+async function expectRefusalWithCloseAnyway(dialog: HTMLElement) {
   const buttons = within(dialog).getAllByRole('button');
-  const close = within(dialog).queryAllByRole('button', { name: 'Fechar' });
+  const titleClose = within(dialog)
+    .queryAllByRole('button', { name: 'Fechar' })
+    .filter((button) => button.textContent.trim() === '');
   const others = buttons
-    .filter((button) => !close.includes(button))
+    .filter((button) => !titleClose.includes(button))
     .map((button) => button.textContent.trim() || (button.getAttribute('aria-label') ?? '?'));
-  expect(others, 'botões além de "Fechar"').toEqual([]);
-  expect(
-    close.some((button) => button.textContent.trim() === 'Fechar'),
-    'o botão "Fechar" com o texto visível',
-  ).toBe(true);
+  expect(others, 'botões além do X do título').toEqual(['Cancelar', CLOSE_ANYWAY]);
+  expect(within(dialog).queryByRole('button', { name: 'Encerrar' })).toBeNull();
+  const cancel = within(dialog).getByRole('button', { name: 'Cancelar' });
+  expect(cancel).toBeEnabled();
+  expect(within(dialog).getByRole('button', { name: CLOSE_ANYWAY })).toBeEnabled();
+  await waitFor(() => {
+    expect(cancel, 'o foco em "Cancelar"').toHaveFocus();
+  });
 }
 
 describe('Janela de encerrar evento com exames em andamento (§ 6.3, § 6.5, RN005, RN008a, RN016, #198)', () => {
@@ -216,25 +244,33 @@ describe('Janela de encerrar evento com exames em andamento (§ 6.3, § 6.5, RN0
   });
 
   describe('pela lista de Eventos (§ 6.5)', () => {
-    it('com 1 exame em andamento: o aviso com o texto da API e só "Fechar"', async () => {
-      const { dialog } = await openFromEvents();
+    it('com 1 exame em andamento: o aviso com o texto da API, "Cancelar" com o foco e "Encerrar mesmo assim", sem PUT (#211)', async () => {
+      const sent = recordAllWrites();
+      const { dialog, queryClient } = await openFromEvents();
       await waitFor(() => {
         expect(dialog).toHaveTextContent(REFUSAL_ONE);
       });
-      expectOnlyClose(dialog);
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(REFUSAL_ONE);
+      await expectRefusalWithCloseAnyway(dialog);
+      await settle(queryClient);
+      expect(sent, 'pedido enviado com exame em andamento').toEqual([]);
     });
 
-    it('com 2 exames em andamento: "… de 2 alunos primeiro." e só "Fechar"', async () => {
+    it('com 2 exames em andamento: "… de 2 alunos primeiro.", "Cancelar" e "Encerrar mesmo assim", sem PUT (#211)', async () => {
       holdInProgress(ANA, OPEN);
-      const { dialog } = await openFromEvents();
+      const sent = recordAllWrites();
+      const { dialog, queryClient } = await openFromEvents();
       await waitFor(() => {
         expect(dialog).toHaveTextContent(REFUSAL_TWO);
       });
-      expectOnlyClose(dialog);
+      await expectRefusalWithCloseAnyway(dialog);
+      await settle(queryClient);
+      expect(sent, 'pedido enviado com exame em andamento').toEqual([]);
     });
 
     it('com 1 exame em andamento: nada na janela envia o PUT', async () => {
       const requests = recordRequests();
+      const sent = recordAllWrites();
       const { user, dialog, queryClient } = await openFromEvents();
       await dialogReady(dialog);
 
@@ -245,9 +281,16 @@ describe('Janela de encerrar evento com exames em andamento (§ 6.3, § 6.5, RN0
 
       expect(writes(requests), 'PUT enviado com exame em andamento').toEqual([]);
       expect(stored(OPEN).status).toBe('OPEN');
+
+      // #211: "Encerrar mesmo assim" sends nothing either; it only leads to the list.
+      const anyway = within(dialog).queryByRole('button', { name: CLOSE_ANYWAY });
+      if (anyway) await user.click(anyway);
+      await settle(queryClient);
+      expect(sent, 'pedido enviado por "Encerrar mesmo assim"').toEqual([]);
+      expect(stored(OPEN).status).toBe('OPEN');
     });
 
-    it('enquanto lê os exames: estado de carregamento, o GET dos exames e nada de encerrar', async () => {
+    it('enquanto lê os exames: estado de carregamento, o GET dos exames e nada de encerrar; depois, "Cancelar" e "Encerrar mesmo assim" (#211)', async () => {
       const held = gate();
       const reads: string[] = [];
       server.use(
@@ -258,6 +301,7 @@ describe('Janela de encerrar evento com exames em andamento (§ 6.3, § 6.5, RN0
         }),
       );
       const requests = recordRequests();
+      const sent = recordAllWrites();
       const { dialog } = await openFromEvents();
 
       await waitFor(() => {
@@ -276,7 +320,8 @@ describe('Janela de encerrar evento com exames em andamento (§ 6.3, § 6.5, RN0
       await waitFor(() => {
         expect(dialog).toHaveTextContent(REFUSAL_ONE);
       });
-      expectOnlyClose(dialog);
+      await expectRefusalWithCloseAnyway(dialog);
+      expect(sent, 'pedido enviado com exame em andamento').toEqual([]);
     });
 
     it('com 0 em andamento (só exames decididos): a pergunta nova, sem "o sensei ainda pode decidir"', async () => {
@@ -381,16 +426,21 @@ describe('Janela de encerrar evento com exames em andamento (§ 6.3, § 6.5, RN0
   });
 
   describe('pelo "Encerrar evento" do Dia do exame (§ 6.3)', () => {
-    it('com 1 exame em andamento: o aviso com o texto da API e só "Fechar"', async () => {
-      const { dialog } = await openFromExamDay();
+    it('com 1 exame em andamento: o aviso com o texto da API, "Cancelar" com o foco e "Encerrar mesmo assim", sem PUT (#211)', async () => {
+      const sent = recordAllWrites();
+      const { dialog, queryClient } = await openFromExamDay();
       await waitFor(() => {
         expect(dialog).toHaveTextContent(REFUSAL_ONE);
       });
-      expectOnlyClose(dialog);
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(REFUSAL_ONE);
+      await expectRefusalWithCloseAnyway(dialog);
+      await settle(queryClient);
+      expect(sent, 'pedido enviado com exame em andamento').toEqual([]);
     });
 
-    it('com 1 exame em andamento: nenhum PUT; "Fechar" fecha e o foco volta ao "Encerrar evento"', async () => {
+    it('com 1 exame em andamento: nenhum PUT; "Cancelar" fecha e o foco volta ao "Encerrar evento" (#211)', async () => {
       const requests = recordRequests();
+      const sent = recordAllWrites();
       const { user, dialog, trigger, queryClient } = await openFromExamDay();
       await dialogReady(dialog);
 
@@ -400,13 +450,11 @@ describe('Janela de encerrar evento com exames em andamento (§ 6.3, § 6.5, RN0
       await settle(queryClient);
       expect(writes(requests), 'PUT enviado com exame em andamento').toEqual([]);
 
-      const close = within(dialog)
-        .getAllByRole('button', { name: 'Fechar' })
-        .find((button) => button.textContent.trim() === 'Fechar');
-      expect(close, 'o botão "Fechar" com o texto visível').toBeDefined();
-      await user.click(close!);
+      await expectRefusalWithCloseAnyway(dialog);
+      await user.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
       await dialogGone();
       expect(trigger).toHaveFocus();
+      expect(sent, 'pedido enviado com exame em andamento').toEqual([]);
       expect(stored(OPEN).status).toBe('OPEN');
       expect(screen.queryByRole('note')).not.toBeInTheDocument();
     });

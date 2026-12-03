@@ -9,7 +9,11 @@ export async function startMockWorker(baseUrl: string): Promise<void> {
   const worker = setupWorker(
     ...createHandlers({
       baseUrl,
-      db: createMockDb({ includeShowcase: true, senseiId: MOCK_USER_IDS.examiner }),
+      db: createMockDb({
+        includeShowcase: true,
+        senseiId: MOCK_USER_IDS.examiner,
+        closingDemo: true,
+      }),
     }),
   );
   await worker.start({ onUnhandledFrame: 'bypass', quiet: true });
