@@ -1,10 +1,11 @@
-import { Alert, Button, Group, List, Modal, Stack, Text } from '@mantine/core';
+import { Alert, Button, Group, List, Modal, Stack, Text, type ButtonProps } from '@mantine/core';
 import { IconAlertCircle, IconAlertTriangle } from '@tabler/icons-react';
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 
 import { ApiError, errorMessage } from '../../api/client';
 import {
   isClosingRemovalOutdated,
+  isEventNotFound,
   useCloseEventRemoving,
   useEventInProgressCount,
   usePendingAttendances,
@@ -12,6 +13,7 @@ import {
   type InProgressCount,
 } from '../../api/queries';
 import type { ExamEvent, ExamWithMarkCount } from '../../api/types';
+import { useActivationDelay } from '../../lib/activationDelay';
 import { useSendLock } from '../../lib/sendLock';
 import { DELETED_STUDENT } from '../exam/examModel';
 import { focusIsLost } from '../exam/focus';
@@ -24,6 +26,8 @@ import {
   CLOSE_REMOVING_TITLE,
   MAX_REMOVALS_ON_CLOSE,
   NO_PENDING_ATTENDANCE,
+  PENDING_LOAD_FAILURE,
+  SECOND_STEP_ACTIVATION_DELAY_MS,
   TOO_MANY_REMOVALS,
   closeRemovingLabel,
   closingRefusal,
@@ -207,6 +211,32 @@ interface RemovalsProps {
   onConfirm: (exams: readonly ExamWithMarkCount[]) => void;
 }
 
+type StepButtonProps = ButtonProps & {
+  ref?: Ref<HTMLButtonElement>;
+  onClick: () => void;
+};
+
+/**
+ * A button of the second step (#211): it ignores the activation (click, tap, Enter, Space: all
+ * reach `onClick`) for `SECOND_STEP_ACTIVATION_DELAY_MS` after it appears (`useActivationDelay`),
+ * with nothing changing on the screen. A double click or a repeated Enter on "Encerrar mesmo
+ * assim" would otherwise land on the button that appears in its place: "Cancelar" (which has the
+ * focus when the step starts) or, once the list is there, "Encerrar e remover N presenças",
+ * which would remove the attendances before the examiner saw the list. Each button counts from
+ * its own appearance: the one that sends appears with the list, later than "Cancelar".
+ */
+function StepButton({ onClick, ...props }: StepButtonProps) {
+  const settled = useActivationDelay(SECOND_STEP_ACTIVATION_DELAY_MS);
+  return (
+    <Button
+      {...props}
+      onClick={() => {
+        if (settled()) onClick();
+      }}
+    />
+  );
+}
+
 /** One student of the list: the name and the marks, read together (one `li`). */
 function PendingItem({ exam }: { exam: ExamWithMarkCount }) {
   const marks = markCountLabel(exam.marked_count);
@@ -225,10 +255,15 @@ function PendingItem({ exam }: { exam: ExamWithMarkCount }) {
  * the students whose exam is in progress, read when the step starts (`usePendingAttendances`,
  * with the marks of each one), and "Encerrar e remover N presenças", which sends exactly that
  * list (`POST /events/{id}/close`). While it reads, only "Cancelar"; a failed read shows the
- * error with "Tentar de novo". More than `MAX_REMOVALS_ON_CLOSE`: the API's limit, written, and
- * the button disabled. A list that came empty (decided or removed meanwhile): "Encerrar evento",
- * with the empty list. A refusal that says the situation changed (`isClosingRemovalOutdated`)
- * shows the API's message and only "Fechar"; the others leave the button for a new try.
+ * error with "Tentar de novo", except the 404 of an event deleted after the first step, which
+ * shows the API's message and only "Fechar" (the events list reloads, `usePendingAttendances`).
+ * More than `MAX_REMOVALS_ON_CLOSE`: the API's limit, written, and the button disabled. A list
+ * that came empty (decided or removed meanwhile): "Encerrar evento", with the empty list. A
+ * refusal that says the situation changed (`isClosingRemovalOutdated`) shows the API's message
+ * and only "Fechar"; the others leave the button for a new try.
+ *
+ * Its buttons ignore the activation for a moment after they appear (`StepButton`), so the second
+ * click of a double click on "Encerrar mesmo assim" does nothing here.
  *
  * Focus (§ 6.7): on "Cancelar" when the step starts (a destructive action). "Cancelar" is the
  * same element in every state, and turns into "Fechar" after a refusal: a focus lost in the
@@ -251,6 +286,10 @@ function RemovalsContent({
   const outdated = isClosingRemovalOutdated(error);
   const hasError = error !== null && error !== undefined;
   const list = pending.list;
+  // The event was deleted after the first step: reading again cannot work.
+  const gone = list.state === 'failed' && isEventNotFound(list.error);
+  // Nothing left to try in this dialog: only "Fechar".
+  const terminal = outdated || gone;
 
   // The step starts: the focus goes to "Cancelar", away from the button that brought it here.
   useEffect(() => {
@@ -262,8 +301,8 @@ function RemovalsContent({
   // "Fechar", or the button that sends, for a new try. Not while it fades out.
   useEffect(() => {
     if (!active || sending || !focusIsLost()) return;
-    (outdated ? firstButton.current : (confirmButton.current ?? firstButton.current))?.focus();
-  }, [active, sending, outdated, error]);
+    (terminal ? firstButton.current : (confirmButton.current ?? firstButton.current))?.focus();
+  }, [active, sending, terminal, error]);
 
   let body: ReactNode = null;
   let action: ReactNode = null;
@@ -271,10 +310,24 @@ function RemovalsContent({
     // The error below says it, with the API's message; the list is no longer the one to send.
   } else if (list.state === 'loading') {
     body = <LoadingState label="Carregando alunos com exame em andamento…" />;
+  } else if (gone) {
+    // The API's message, with no "Tentar de novo": the same read would get the same 404.
+    body = (
+      <Alert
+        color="red"
+        variant="light"
+        role="alert"
+        icon={<IconAlertCircle aria-hidden />}
+        title={PENDING_LOAD_FAILURE}
+        style={{ overflowWrap: 'anywhere' }}
+      >
+        {errorMessage(list.error)}
+      </Alert>
+    );
   } else if (list.state === 'failed') {
     body = (
       <LoadError
-        title="Não foi possível carregar os alunos com exame em andamento"
+        title={PENDING_LOAD_FAILURE}
         error={list.error}
         retrying={pending.fetchStatus === 'fetching'}
         onRetry={pending.retry}
@@ -284,7 +337,7 @@ function RemovalsContent({
   } else if (list.exams.length === 0) {
     body = <Text style={{ overflowWrap: 'anywhere' }}>{NO_PENDING_ATTENDANCE}</Text>;
     action = (
-      <Button
+      <StepButton
         ref={confirmButton}
         loading={sending}
         onClick={() => {
@@ -292,7 +345,7 @@ function RemovalsContent({
         }}
       >
         Encerrar evento
-      </Button>
+      </StepButton>
     );
   } else {
     const count = list.exams.length;
@@ -325,7 +378,7 @@ function RemovalsContent({
     // Danger (skill `tomiyama-design`): filled red with white text, as "Remover presença".
     // Disabled above the limit, with the reason written above it.
     action = (
-      <Button
+      <StepButton
         ref={confirmButton}
         {...verdictButtonProps('negative')}
         disabled={tooMany}
@@ -335,7 +388,7 @@ function RemovalsContent({
         }}
       >
         {closeRemovingLabel(count)}
-      </Button>
+      </StepButton>
     );
   }
 
@@ -357,9 +410,9 @@ function RemovalsContent({
         </Alert>
       )}
       <Group justify="flex-end" gap="sm">
-        <Button ref={firstButton} variant="default" onClick={onCancel} disabled={sending}>
-          {outdated ? 'Fechar' : 'Cancelar'}
-        </Button>
+        <StepButton ref={firstButton} variant="default" onClick={onCancel} disabled={sending}>
+          {terminal ? 'Fechar' : 'Cancelar'}
+        </StepButton>
         {action}
       </Group>
     </Stack>
@@ -377,7 +430,9 @@ function RemovalsContent({
  * attendances (`POST /events/{id}/close`, RN020), all or nothing. A failed count leaves the
  * confirmation as before. The API decides; its message stays in the dialog (403, 404 of an event
  * deleted meanwhile, 409, 503) and a new try may go, except after the refusals that say the
- * situation changed, which leave only "Fechar".
+ * situation changed (and the 404 of the list of the second step), which leave only "Fechar". The
+ * buttons of the second step ignore the activation for a moment after they appear, so a double
+ * click on "Encerrar mesmo assim" does not reach them (`StepButton`).
  *
  * Self-contained, for any screen with an event (events list, exam day): it sends the requests
  * itself, with one request at a time (`useSendLock`, also while it fades out after a change

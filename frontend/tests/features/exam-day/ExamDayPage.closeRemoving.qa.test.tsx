@@ -17,6 +17,7 @@ import { server, TEST_API_URL } from '../../msw-server';
 import { renderApp } from '../../render';
 import {
   ANA,
+  CLOSING_FAKE_CLOCK,
   HELENA,
   LIST_LABEL,
   OPEN,
@@ -70,7 +71,7 @@ async function openExamDay() {
 
 describe('QA #211: Dia do exame com o encerramento que remove as presenças (§ 6.3, § 6.5)', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 2, 12) });
+    vi.useFakeTimers(CLOSING_FAKE_CLOCK);
     db = createMockDb({ includeShowcase: true });
     server.use(...createHandlers({ baseUrl: TEST_API_URL, db }));
   });

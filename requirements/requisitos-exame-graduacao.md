@@ -538,12 +538,20 @@ dela e só "Fechar" (as outras recusas deixam tentar de novo).
   hoje) e **"Encerrar mesmo assim"**, que não envia nada: só leva à segunda etapa.
 - **Segunda etapa**, *"Encerrar evento e remover presenças"*: ao entrar, a janela lê os exames
   em andamento com o número de marcações de cada um (enquanto lê, só "Cancelar"; se a leitura
-  falhar, a mensagem de erro com "Tentar de novo" e "Cancelar"). Mostra *"Estes alunos estão
+  falhar, a mensagem de erro com "Tentar de novo" e "Cancelar"; se o evento foi excluído depois
+  da primeira etapa, 404 *"Evento não encontrado"*, a mensagem da API e só "Fechar", e a lista
+  de eventos é recarregada *(decisão do responsável, 2026-12-02)*). Mostra *"Estes alunos estão
   com o exame em andamento. Ao encerrar, a presença deles será removida e o andamento do exame
   será perdido."* e a lista dos alunos, em ordem alfabética, cada um com as marcações
   (*"nenhuma marcação"*, *"1 marcação"*, *"N marcações"*). Botões: "Cancelar" (com o foco ao
   entrar na etapa) e **"Encerrar e remover 1 presença"** (ou *"… N presenças"*), vermelho. O
   pedido leva exatamente a lista mostrada; a lista não muda com a janela aberta.
+- **Clique duplo:** os botões da segunda etapa ("Cancelar", o vermelho e o "Encerrar evento" da
+  lista vazia) ignoram o clique, o toque, Enter e Espaço nos primeiros **500 ms** depois de
+  aparecerem; o vermelho conta de quando ele aparece, com a lista pronta. Assim, o segundo
+  clique de um clique duplo (ou um Enter repetido) em "Encerrar mesmo assim" não fecha a janela
+  nem remove presenças antes de a lista ser vista. Nada muda na aparência dos botões; Esc e o X
+  do título fecham como sempre *(decisão do responsável, 2026-12-02)*.
 - Mais de **33** alunos na lista: a mensagem *"Não é possível remover mais de 33 presenças ao
   encerrar o evento. Decida ou remova a presença de alguns alunos primeiro."* e o botão
   vermelho desabilitado.
@@ -551,8 +559,9 @@ dela e só "Fechar" (as outras recusas deixam tentar de novo).
   *"Nenhum aluno está mais com o exame em andamento."* e o botão "Encerrar evento", que encerra
   com a lista vazia.
 - Recusas: *"A lista de alunos com exame em andamento mudou. Confira de novo antes de
-  encerrar."*, *"O evento já está encerrado."* e evento não encontrado → a mensagem da API e só
-  "Fechar", e as listas são recarregadas (o examinador abre de novo para ver a lista nova);
+  encerrar."*, *"O evento já está encerrado."*, evento não encontrado (404) e a recusa da
+  própria lista (400, por exemplo mais de 33 alunos) → a mensagem da API e só "Fechar", e as
+  listas são recarregadas (o examinador abre de novo para ver a lista nova);
   *"Outra alteração está em andamento. Tente de novo."*, sistema ocupado e falta de conexão → a
   mensagem e o botão para tentar de novo. Enquanto o pedido está a caminho, nada fecha a janela.
 - Depois de encerrar, o aviso *"Evento encerrado. 1 presença removida."* (ou *"… N presenças

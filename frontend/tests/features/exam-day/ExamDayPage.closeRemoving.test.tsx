@@ -21,6 +21,7 @@ import { setViewportWidth } from '../../viewport';
 import {
   ANA,
   CLOSE_ANYWAY,
+  CLOSING_FAKE_CLOCK,
   FAILURE,
   FIRST_TITLE,
   HELENA,
@@ -39,6 +40,7 @@ import {
   holdInProgress,
   listedStudents,
   openFirstStep,
+  passActivationDelay,
   recordClosings,
   secondStepWithList,
   toSecondStep,
@@ -83,7 +85,7 @@ async function openExamDay() {
 
 describe('exam day, closing with exams in progress removing the attendances (§ 6.3, § 6.5, #211)', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 2, 12) });
+    vi.useFakeTimers(CLOSING_FAKE_CLOCK);
     db = createMockDb({ includeShowcase: true });
     server.use(...createHandlers({ baseUrl: TEST_API_URL, db }));
   });
@@ -117,6 +119,8 @@ describe('exam day, closing with exams in progress removing the attendances (§ 
       'Helena Prado · 3 marcações',
     ]);
     expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toHaveFocus();
+    // The buttons of the step take a click once the delay after they appear passed (#211).
+    passActivationDelay();
     await user.click(confirm);
     await dialogGone();
 
@@ -164,7 +168,9 @@ describe('exam day, closing with exams in progress removing the attendances (§ 
     const first = await openFirstStep(user);
     decideExamOf(db, HELENA);
     const dialog = await toSecondStep(user, first);
-    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar evento' }));
+    const confirm = await within(dialog).findByRole('button', { name: 'Encerrar evento' });
+    passActivationDelay();
+    await user.click(confirm);
     expect(dialog).toHaveTextContent(NO_PENDING);
     await dialogGone();
 
@@ -226,6 +232,7 @@ describe('exam day, closing with exams in progress removing the attendances (§ 
       await within(dialog).findByRole('list', { name: LIST_LABEL });
       expect(dialog).toHaveAttribute('data-full-screen', 'true');
       expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toHaveFocus();
+      passActivationDelay();
       await user.click(
         within(dialog).getByRole('button', { name: 'Encerrar e remover 1 presença' }),
       );

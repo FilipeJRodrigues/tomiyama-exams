@@ -113,6 +113,17 @@ export const CLOSE_REMOVING_TEXT =
 /** The second step read the list and no exam is in progress any more (decided or removed). */
 export const NO_PENDING_ATTENDANCE = 'Nenhum aluno está mais com o exame em andamento.';
 
+/** Title of the error when the second step cannot read its list. */
+export const PENDING_LOAD_FAILURE = 'Não foi possível carregar os alunos com exame em andamento';
+
+/**
+ * How long the buttons of the second step ignore an activation after they appear (decision of
+ * 2026-12-02): the second click of a double click, or a repeated Enter, on "Encerrar mesmo assim"
+ * lands on the button that takes its place, and must neither close the dialog nor remove the
+ * attendances before the examiner sees the list.
+ */
+export const SECOND_STEP_ACTIVATION_DELAY_MS = 500;
+
 /**
  * Attendances the API removes in one closing (`POST /events/{id}/close`, one transaction). The
  * API refuses more with the message below; the window says it before sending.
@@ -122,9 +133,13 @@ export const MAX_REMOVALS_ON_CLOSE = 33;
 /** The 400 of the API for a list above `MAX_REMOVALS_ON_CLOSE`, in its words. */
 export const TOO_MANY_REMOVALS = `Não é possível remover mais de ${String(MAX_REMOVALS_ON_CLOSE)} presenças ao encerrar o evento. Decida ou remova a presença de alguns alunos primeiro.`;
 
-/** "nenhuma marcação", "1 marcação", "N marcações"; `null` (unknown) gives no text. */
-export function markCountLabel(count: number | null): string | null {
-  if (count === null) return null;
+/**
+ * "nenhuma marcação", "1 marcação", "N marcações". Unknown gives no text (only the name shows):
+ * `null`, and also absent (`undefined`), as from an API of before #211 still answering while it
+ * is deployed, which ignores `include=marked_count`.
+ */
+export function markCountLabel(count: number | null | undefined): string | null {
+  if (count === null || count === undefined) return null;
   if (count === 0) return 'nenhuma marcação';
   if (count === 1) return '1 marcação';
   return `${String(count)} marcações`;

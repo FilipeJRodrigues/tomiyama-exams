@@ -628,10 +628,14 @@ const NO_RETRY = () => undefined;
  * on the screen is the list the `POST` sends, and it never changes under the examiner (no reload
  * on focus or reconnection). If the situation changed meanwhile, the API refuses the closing
  * ("A lista de alunos com exame em andamento mudou…"). A failed read waits for "Tentar de novo"
- * (`retry`).
+ * (`retry`). A 404 "Evento não encontrado" (the event deleted after the first step) is final: the
+ * event is recorded as gone, so it leaves the events list and a late read does not bring it back,
+ * and its exams reload (as the 404 of the closing itself, `useCloseEventRemoving`); the window
+ * shows the API's message and only "Fechar".
  */
 export function usePendingAttendances(eventId: string): PendingAttendancesRead {
   const api = useApi();
+  const queryClient = useQueryClient();
   const key = hashKey(queryKeys.eventExamsWithMarks(eventId));
   const [read, setRead] = useState<{
     key: string;
@@ -640,7 +644,20 @@ export function usePendingAttendances(eventId: string): PendingAttendancesRead {
   const done = read?.key === key;
   const query = useQuery({
     queryKey: queryKeys.eventExamsWithMarks(eventId),
-    queryFn: () => listEventExamsWithMarks(api, eventId),
+    queryFn: async () => {
+      try {
+        return await listEventExamsWithMarks(api, eventId);
+      } catch (error) {
+        // Once per failed read (a 4xx is not retried), also when the window closed meanwhile.
+        // Never this query's own key: invalidating it here would cancel this read and start
+        // another one.
+        if (isEventNotFound(error)) {
+          applyConfirmedEventWrite(queryClient, eventId, null);
+          void queryClient.invalidateQueries({ queryKey: queryKeys.eventExams(eventId) });
+        }
+        throw error;
+      }
+    },
     refetchOnMount: 'always',
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -1356,10 +1373,14 @@ function applyConfirmedEventWrite(
   void queryClient.invalidateQueries({ predicate: (query) => isExamNoticesKey(query.queryKey) });
 }
 
-/** The 404 of `PUT`/`DELETE /events/{id}` when the event does not exist. */
+/** The 404 of the routes under `/events/{id}` when the event does not exist. */
 const MSG_EVENT_NOT_FOUND = 'Evento não encontrado';
 
-function isEventNotFound(error: unknown): boolean {
+/**
+ * The API answered 404 "Evento não encontrado": the event no longer exists (another examiner
+ * deleted it). Sending or reading again under it cannot work.
+ */
+export function isEventNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.message === MSG_EVENT_NOT_FOUND;
 }
 

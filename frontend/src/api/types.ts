@@ -167,9 +167,10 @@ export interface ExamView extends Exam {
 export interface ExamWithMarkCount extends ExamView {
   /**
    * Marks of an exam in progress (certas e erradas), the `summary.THEORY.marked` +
-   * `summary.PRACTICE.marked` of its sheet; `null` for a decided exam.
+   * `summary.PRACTICE.marked` of its sheet; `null` for a decided exam. Absent from an API of
+   * before #211 still answering during its deploy (it ignores `include`): unknown, as `null`.
    */
-  marked_count: number | null;
+  marked_count?: number | null;
 }
 
 /** One attendance of `POST /events/{id}/close`: a student and the exam in progress shown. */

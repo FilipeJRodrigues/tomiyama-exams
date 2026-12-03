@@ -24,6 +24,7 @@ import {
   ANA,
   CLOSE_ANYWAY,
   CLOSE_URL,
+  CLOSING_FAKE_CLOCK,
   FAILURE,
   HELENA,
   LIST_CHANGED,
@@ -40,6 +41,7 @@ import {
   holdInProgress,
   listedStudents,
   openFirstStep,
+  passActivationDelay,
   recordClosings,
   recordMarkedReads,
   secondStepWithList,
@@ -80,7 +82,7 @@ function listOf(...students: { id: string; name: string; marks: number }[]): Exa
 
 describe('QA #211: janela de encerrar removendo as presenças (§ 6.5, RN016, RN020)', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 2, 12) });
+    vi.useFakeTimers(CLOSING_FAKE_CLOCK);
     db = createMockDb({ includeShowcase: true });
     server.use(...createHandlers({ baseUrl: TEST_API_URL, db }));
     consoleError = vi.spyOn(console, 'error');
@@ -329,6 +331,8 @@ describe('QA #211: janela de encerrar removendo as presenças (§ 6.5, RN016, RN
     expect(closings).toEqual([]);
     await user.tab();
     expect(confirm).toHaveFocus();
+    // The examiner reads the list: the buttons of the step take the Enter again (#211).
+    passActivationDelay();
     await user.keyboard('{Enter}');
     await dialogGone();
     expect(closings.map((request) => request.body)).toEqual([closingBody([HELENA])]);

@@ -20,7 +20,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ExamEvent } from '../../../src/api/types';
+import type { ExamEvent, ExamWithMarkCount } from '../../../src/api/types';
 import { AppProviders } from '../../../src/app/AppProviders';
 import { createMockAuth } from '../../../src/auth/mockAuth';
 import { ChangeEventStatusDialog } from '../../../src/features/events/ChangeEventStatusDialog';
@@ -36,6 +36,7 @@ import {
   CARLA,
   CLOSE_ANYWAY,
   CLOSE_URL,
+  CLOSING_FAKE_CLOCK,
   FAILURE,
   FIRST_TITLE,
   HELENA,
@@ -60,6 +61,7 @@ import {
   listedStudents,
   manyInProgress,
   openFirstStep,
+  passActivationDelay,
   recordClosings,
   recordMarkedReads,
   refusal,
@@ -87,7 +89,7 @@ async function notice(): Promise<HTMLElement> {
 
 describe('closing with exams in progress, removing the attendances (§ 6.5, RN016, RN020, #211)', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 2, 12) });
+    vi.useFakeTimers(CLOSING_FAKE_CLOCK);
     db = createMockDb({ includeShowcase: true });
     server.use(...createHandlers({ baseUrl: TEST_API_URL, db }));
   });
@@ -117,7 +119,9 @@ describe('closing with exams in progress, removing the attendances (§ 6.5, RN01
       const first = await openFirstStep(user);
       await toSecondStep(user, first);
       const second = screen.getByRole('dialog', { name: SECOND_TITLE });
-      await user.click(await within(second).findByRole('button', { name: 'Cancelar' }));
+      const cancel = await within(second).findByRole('button', { name: 'Cancelar' });
+      passActivationDelay();
+      await user.click(cancel);
       await dialogGone();
       expect(statusButton()).toHaveFocus();
 
@@ -281,6 +285,7 @@ describe('closing with exams in progress, removing the attendances (§ 6.5, RN01
       expect(buttonTexts(dialog)).toEqual(['[Fechar]', 'Cancelar', 'Encerrar evento']);
       expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toHaveFocus();
 
+      passActivationDelay();
       await user.click(confirm);
       expect((await notice()).textContent).toBe('Evento encerrado.');
       expect(closings.map((request) => request.body)).toEqual([{ remove_attendance_of: [] }]);
@@ -312,6 +317,86 @@ describe('closing with exams in progress, removing the attendances (§ 6.5, RN01
       expect(within(dialog).queryByRole('alert')).toBeNull();
       // "Tentar de novo" went away with the error: the focus goes to "Cancelar".
       await expectFocusOn(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    });
+
+    it('rn020 the read gets the 404 of an event deleted after the first step: the message, only "Fechar" with the focus, no new read, and the event leaves the list', async () => {
+      const reads = recordMarkedReads();
+      const { user } = await openEvents();
+      const first = await openFirstStep(user);
+      // Another examiner removes the attendance and deletes the event meanwhile.
+      db.exams = db.exams.filter((exam) => exam.event_id !== OPEN);
+      db.events = db.events.filter((event) => event.id !== OPEN);
+      const eventReads: string[] = [];
+      server.use(
+        http.get(EVENTS_URL, ({ request }) => {
+          eventReads.push(request.url);
+          return undefined;
+        }),
+      );
+      const dialog = await toSecondStep(user, first);
+
+      const alert = await within(dialog).findByRole('alert');
+      expect(alert).toHaveTextContent('Não foi possível carregar os alunos com exame em andamento');
+      expect(alert).toHaveTextContent('Evento não encontrado');
+      expect(buttonTexts(dialog)).toEqual(['[Fechar]', 'Fechar']);
+      await expectFocusOn(visibleClose(dialog));
+      await waitFor(() => {
+        expect(screen.queryByRole('button', { name: `Encerrar evento ${OPEN_NAME}` })).toBeNull();
+      });
+      expect(eventReads.length, 'a lista de eventos é relida').toBeGreaterThan(0);
+      expect(reads, 'o 404 não é lido de novo').toHaveLength(1);
+
+      passActivationDelay();
+      await user.click(visibleClose(dialog)!);
+      await dialogGone();
+      expect(screen.getByRole('heading', { level: 1, name: 'Eventos' })).toHaveFocus();
+    });
+
+    it('rn020 a failed read and then, on "Tentar de novo", the 404: only "Fechar", with the focus', async () => {
+      let failures = 1;
+      server.use(
+        http.get(OPEN_EXAMS_URL, ({ request }) => {
+          if (!new URL(request.url).searchParams.has('include') || failures === 0) return undefined;
+          failures -= 1;
+          return HttpResponse.json({ message: BUSY }, { status: 503 });
+        }),
+      );
+      const { user } = await openEvents();
+      const first = await openFirstStep(user);
+      const dialog = await toSecondStep(user, first);
+      await within(dialog).findByRole('button', { name: 'Tentar de novo' });
+      db.exams = db.exams.filter((exam) => exam.event_id !== OPEN);
+      db.events = db.events.filter((event) => event.id !== OPEN);
+
+      await user.click(within(dialog).getByRole('button', { name: 'Tentar de novo' }));
+      await waitFor(() => {
+        expect(within(dialog).getByRole('alert')).toHaveTextContent('Evento não encontrado');
+      });
+      expect(buttonTexts(dialog)).toEqual(['[Fechar]', 'Fechar']);
+      await expectFocusOn(visibleClose(dialog));
+    });
+
+    it('rn020 an API of before #211 still answering (no `marked_count`): only the name, never "undefined"', async () => {
+      const withoutMarks: ExamWithMarkCount = { ...manyInProgress(1)[0]! };
+      delete withoutMarks.marked_count;
+      const withMarks: ExamWithMarkCount = { ...manyInProgress(2)[1]!, marked_count: 1 };
+      server.use(
+        http.get(OPEN_EXAMS_URL, ({ request }) =>
+          new URL(request.url).searchParams.has('include')
+            ? HttpResponse.json([withoutMarks, withMarks])
+            : undefined,
+        ),
+      );
+      const { user } = await openEvents();
+      const first = await openFirstStep(user);
+      const dialog = await toSecondStep(user, first);
+      await within(dialog).findByRole('list', { name: LIST_LABEL });
+
+      expect(listedStudents(dialog)).toEqual(['Aluno 01', 'Aluno 02 · 1 marcação']);
+      expect(dialog).not.toHaveTextContent('undefined');
+      expect(within(dialog).getByRole('button', { name: 'Encerrar e remover 2 presenças' })).toBe(
+        within(dialog).getAllByRole('button').at(-1),
+      );
     });
 
     it('rn020 the list stays that of the step while it is open: no new read on the window focus', async () => {
@@ -582,8 +667,14 @@ describe('closing with exams in progress, removing the attendances (§ 6.5, RN01
 
 describe('ChangeEventStatusDialog on its own: what `onChanged` and `onExamsGone` receive (#211)', () => {
   beforeEach(() => {
+    // The clock of the delay of the buttons of the second step (`passActivationDelay`).
+    vi.useFakeTimers({ toFake: ['performance'] });
     db = createMockDb({ includeShowcase: true });
     server.use(...createHandlers({ baseUrl: TEST_API_URL, db }));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   async function renderDialog() {
@@ -618,9 +709,11 @@ describe('ChangeEventStatusDialog on its own: what `onChanged` and `onExamsGone`
     holdInProgress(db, CARLA, 1);
     const { user, first, onChanged, onExamsGone } = await renderDialog();
     const dialog = await toSecondStep(user, first);
-    await user.click(
-      await within(dialog).findByRole('button', { name: 'Encerrar e remover 2 presenças' }),
-    );
+    const confirm = await within(dialog).findByRole('button', {
+      name: 'Encerrar e remover 2 presenças',
+    });
+    passActivationDelay();
+    await user.click(confirm);
     await waitFor(() => {
       expect(onChanged).toHaveBeenCalledTimes(1);
     });
@@ -635,7 +728,9 @@ describe('ChangeEventStatusDialog on its own: what `onChanged` and `onExamsGone`
     const { user, first, onChanged, onExamsGone } = await renderDialog();
     decideExamOf(db, HELENA);
     const dialog = await toSecondStep(user, first);
-    await user.click(await within(dialog).findByRole('button', { name: 'Encerrar evento' }));
+    const confirm = await within(dialog).findByRole('button', { name: 'Encerrar evento' });
+    passActivationDelay();
+    await user.click(confirm);
     await waitFor(() => {
       expect(onChanged).toHaveBeenCalledTimes(1);
     });

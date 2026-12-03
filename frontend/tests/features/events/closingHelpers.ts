@@ -5,10 +5,11 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http } from 'msw';
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 
 import type { ExamWithMarkCount } from '../../../src/api/types';
 import { MOCK_USER_IDS } from '../../../src/auth/mockConstants';
+import { SECOND_STEP_ACTIVATION_DELAY_MS } from '../../../src/features/events/eventStatusChange';
 import { MOCK_EVENT_IDS, mockRequirementId, type MockDb } from '../../../src/mocks/data';
 import { server } from '../../msw-server';
 import { EVENTS_URL } from './helpers';
@@ -159,13 +160,40 @@ export async function openFirstStep(user: UserEvent, count = 1): Promise<HTMLEle
   return dialog;
 }
 
+/**
+ * The clock options of a file that goes through the second step: `Date` as before, and
+ * `performance`, the clock of the delay of its buttons (`passActivationDelay`). Only these: the
+ * timers stay real, so `waitFor` and `findBy*` keep working.
+ */
+export const CLOSING_FAKE_CLOCK = {
+  toFake: ['Date', 'performance'],
+  now: new Date(2026, 10, 2, 12),
+} satisfies Parameters<typeof vi.useFakeTimers>[0];
+
+/**
+ * Lets the buttons of the second step take an activation (#211): they ignore it for
+ * `SECOND_STEP_ACTIVATION_DELAY_MS` after they appear. Moves the fake clock of the file
+ * (`CLOSING_FAKE_CLOCK`), with no waiting, and checks it moved.
+ */
+export function passActivationDelay(): void {
+  const before = performance.now();
+  vi.advanceTimersByTime(SECOND_STEP_ACTIVATION_DELAY_MS);
+  expect(
+    performance.now() - before,
+    'o arquivo precisa do relógio falso com `performance` (CLOSING_FAKE_CLOCK)',
+  ).toBeGreaterThanOrEqual(SECOND_STEP_ACTIVATION_DELAY_MS);
+}
+
 /** "Encerrar mesmo assim": the same dialog, now the second step. */
 export async function toSecondStep(user: UserEvent, dialog: HTMLElement): Promise<HTMLElement> {
   await user.click(within(dialog).getByRole('button', { name: CLOSE_ANYWAY }));
   return screen.findByRole('dialog', { name: SECOND_TITLE });
 }
 
-/** The second step with its list read (the destructive button is there). */
+/**
+ * The second step with its list read (the destructive button is there) and its buttons ready:
+ * the delay after they appear passed (`passActivationDelay`).
+ */
 export async function secondStepWithList(
   user: UserEvent,
   count = 1,
@@ -178,6 +206,7 @@ export async function secondStepWithList(
         ? 'Encerrar e remover 1 presença'
         : `Encerrar e remover ${String(count)} presenças`,
   });
+  passActivationDelay();
   return { dialog, confirm };
 }
 

@@ -29,6 +29,10 @@ describe('texts of the closing with removals (#211)', () => {
     expect(markCountLabel(null)).toBeNull();
   });
 
+  it('rn020 absent marks (an API of before #211, during its deploy) give no text either', () => {
+    expect(markCountLabel(undefined)).toBeNull();
+  });
+
   it.each([
     [1, 'Encerrar e remover 1 presença'],
     [2, 'Encerrar e remover 2 presenças'],
