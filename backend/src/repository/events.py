@@ -5,10 +5,12 @@ events stored before the profiles existed, read as the main profile). Two
 rules are kept by the writes themselves, not by an earlier read (#144):
 
 - **The profile changes only while the event has no exams.** The write that
-  changes ``profile_id`` (``change_event_profile``) is conditioned on the
-  ``exam_count`` kept by the attendance transaction, like the delete. Every
-  other edit (``save_event``) does not write ``profile_id`` at all, so a slow
-  edit of the name never brings an old profile back.
+  changes ``profile_id`` (``change_event_profile``, or
+  ``change_event_profile_and_status`` when the status changes too) is
+  conditioned on the ``exam_count`` kept by the attendance transaction, like
+  the delete. Every other edit (``save_event``, ``save_open_event``,
+  ``save_closed_event``, ``close_event``) does not write ``profile_id`` at
+  all, so a slow edit of the name never brings an old profile back.
 - **An event never starts using a stored profile that is missing or not
   ready.** The write that makes an event use a profile other than the main
   one (creation or change) is a transaction with a ``ConditionCheck`` on the
@@ -33,18 +35,33 @@ rules are kept by the writes themselves, not by an earlier read (#144):
   still being closed: one reopened meanwhile is not closed again by it.
   Both writes retry a few times when a transaction holds the event item
   (``TransactionConflictException``), and report "not written" if it
-  persists, so the handler answers 409 instead of 500. ``save_event``
-  never writes ``CLOSED`` from the routes.
+  persists, so the handler answers 409 instead of 500.
+- **An edit that keeps the status writes it only while it is still stored**
+  (RN016, #212). The route reads the event at the start of the request; an
+  edit that keeps it open (``save_open_event``: renaming) or closed
+  (``save_closed_event``, above), with or without a change of profile
+  (``change_event_profile``), is conditioned on the stored ``status`` still
+  being that one, so an event closed meanwhile (by ``PUT`` or by
+  ``POST /events/{id}/close``, #211) is not reopened by a stale edit, and one
+  reopened meanwhile is not closed again. The condition is on the status as
+  stored, not on what was read (no optimistic lock on ``updated_at``): an
+  event closed and reopened meanwhile takes the rename. Only the edits that
+  change the status write without it: reopening (``save_event``, or
+  ``change_event_profile_and_status``), asked on purpose, and closing
+  (``close_event``, ``closing_update_item``, or a change of profile of an
+  event without exams). From the routes, ``save_event`` only reopens: it
+  never writes ``CLOSED`` and never keeps an event open.
 - **A closed event still takes the removal of an attendance** (RN020,
   decision of 2026-12-02, #210). The removal moves both counters in a
   closed event too, so after a reopening the closing still sees every
   removal (``exam_removals``) and the delete sees ``exam_count`` back at
   zero. Its transaction may then hold the item of a closed event, so every
-  edit that keeps the profile (``save_event``, which also reopens it,
-  ``close_event`` and ``save_closed_event``) retries the
-  ``TransactionConflictException`` the same way (``_update_retrying_held``)
-  and answers 409 "try again" if it persists, never 500. The change of
-  profile (``change_event_profile``) is not retried: it is only written to
+  edit that keeps the profile (``save_event``, which reopens it,
+  ``save_open_event``, ``close_event`` and ``save_closed_event``) retries the
+  ``TransactionConflictException`` the same way (``_update_retrying_held``,
+  with the same condition) and answers 409 "try again" if it persists,
+  never 500. The change of profile (``change_event_profile`` and
+  ``change_event_profile_and_status``) is not retried: it is only written to
   an event without exams, and the route answers its 409 from the exams it
   sees before the write.
 - **Closing removing the attendances in progress** (RN016, RN020, decision
@@ -219,10 +236,13 @@ def save_event(event: ExamEvent) -> None:
 
     ``profile_id`` is not written (only ``change_event_profile`` writes it):
     an edit that read the event before a concurrent change of profile does
-    not undo that change, and an event with exams keeps its profile. An edit
-    whose result is ``CLOSED`` goes through ``close_event`` (from open, which
-    also checks the exams in progress) or ``save_closed_event`` (still closed)
-    instead (RN016, #198).
+    not undo that change, and an event with exams keeps its profile. There is
+    no condition on the stored status, so the routes use it only to reopen a
+    closed event (asked on purpose). An edit whose result is ``CLOSED`` goes
+    through ``close_event`` (from open, which also checks the exams in
+    progress) or ``save_closed_event`` (still closed) instead (RN016, #198),
+    and one that keeps an open event open through ``save_open_event``
+    (written only while it is still open, #212).
 
     The counters are not written, so an attendance or a removal of an
     attendance (RN020) in the same instant keeps its own change of them. A
@@ -418,6 +438,36 @@ def close_event(event: ExamEvent, counters: ExamCounters) -> bool:
     return _guarded_rewrite(event.id, arguments, " AND ".join(conditions), "Event closing")
 
 
+def save_open_event(event: ExamEvent) -> bool:
+    """Write an edit that keeps an open event open, only while it is still open (RN016, #212).
+
+    The same rewrite as ``save_event`` (``profile_id`` left out), conditioned
+    on the stored ``status`` still being ``OPEN``. The route reads the event
+    at the start of the request: if another examiner closed it before this
+    write (by ``PUT`` or by ``POST /events/{id}/close``, which may also have
+    removed its attendances, #211), writing ``OPEN`` would reopen it without
+    anyone asking, so nothing is written. The condition is on the status as
+    stored, not on what was read: an event closed and reopened meanwhile is
+    open again and the edit is written. A transaction holding the event item
+    is handled by ``_guarded_rewrite``.
+
+    Args:
+        event: The event with the edit applied (status ``OPEN``).
+
+    Returns:
+        True if written; False if the event is no longer open, or the item
+        stayed held by transactions.
+
+    Raises:
+        NotFoundError: If the event was deleted meanwhile.
+        ServiceUnavailableError: If the write or the re-read kept throttling (503).
+    """
+    arguments = _rewrite_arguments(event)
+    arguments["ExpressionAttributeNames"]["#status"] = "status"
+    arguments["ExpressionAttributeValues"][":open"] = EventStatus.OPEN.value
+    return _guarded_rewrite(event.id, arguments, "#status = :open", "Open event edit")
+
+
 def save_closed_event(event: ExamEvent) -> bool:
     """Write an edit that keeps a closed event closed, only while it is still closed.
 
@@ -541,13 +591,46 @@ def _guarded_rewrite(event_id: str, arguments: dict[str, Any], condition: str, l
 
 
 def change_event_profile(event: ExamEvent) -> None:
-    """Rewrite an existing event's attributes, ``profile_id`` included, only if it has no exams.
+    """Change the profile of an event that keeps its status, only if it has no exams (RN016).
 
-    The condition reads the ``exam_count`` kept by the attendance transaction
-    (RN005), so an attendance confirmed after any earlier check still blocks
-    the change, and nothing of the edit is written (RN016). When the new
-    profile is not the main one, the same transaction checks that it exists
-    and is ``READY`` (see the module docstring).
+    Rewrites the event's attributes, ``profile_id`` included. The condition
+    reads the ``exam_count`` kept by the attendance transaction (RN005), so
+    an attendance confirmed after any earlier check still blocks the change,
+    and nothing of the edit is written. It also requires the stored
+    ``status`` to still be ``event.status`` (#212): the route read the event
+    with that status and the edit keeps it, so an event closed meanwhile is
+    not reopened by the change (and one reopened meanwhile is not closed
+    again), like the edits without a change of profile (``save_open_event``,
+    ``save_closed_event``). When the new profile is not the main one, the
+    same transaction checks that it exists and is ``READY`` (see the module
+    docstring).
+
+    Args:
+        event: The event with the edit applied; its status is the one read.
+
+    Raises:
+        NotFoundError: If the event was deleted meanwhile, or the new profile
+            does not exist (any more).
+        ConflictError: If the event has exams, the new profile is not ready,
+            the status changed meanwhile ("Outra alteração está em
+            andamento. Tente de novo."), or the transaction kept conflicting
+            after every retry.
+        ServiceUnavailableError: If the write or a re-read kept throttling (503).
+    """
+    _change_profile(event, keep_status=True)
+
+
+def change_event_profile_and_status(event: ExamEvent) -> None:
+    """Change the profile of an event that also changes its status, only if it has no exams.
+
+    The same write as ``change_event_profile`` without the condition on the
+    status: reopening is asked on purpose (whatever the stored status is at
+    the write), and closing an event without exams leaves none in progress
+    (RN016, #198). Only the ``exam_count`` condition (and, for a stored
+    profile, the profile's) holds it.
+
+    Args:
+        event: The event with the edit applied; its status is not the one read.
 
     Raises:
         NotFoundError: If the event was deleted meanwhile, or the new profile
@@ -556,9 +639,19 @@ def change_event_profile(event: ExamEvent) -> None:
             or the transaction kept conflicting after every retry.
         ServiceUnavailableError: If the write or a re-read kept throttling (503).
     """
+    _change_profile(event, keep_status=False)
+
+
+def _change_profile(event: ExamEvent, *, keep_status: bool) -> None:
+    """The conditional write of a change of profile (see ``change_event_profile``)."""
     arguments = replace_fields(event.to_dict())
-    arguments["ConditionExpression"] = f"attribute_exists(id) AND ({NO_EXAMS_CONDITION})"
+    conditions = ["attribute_exists(id)", f"({NO_EXAMS_CONDITION})"]
     arguments["ExpressionAttributeValues"][":zero"] = 0
+    if keep_status:
+        conditions.append("#status = :kept")
+        arguments["ExpressionAttributeNames"]["#status"] = "status"
+        arguments["ExpressionAttributeValues"][":kept"] = event.status.value
+    arguments["ConditionExpression"] = " AND ".join(conditions)
     if event.profile_id != MAIN_PROFILE_ID:
         update = {"Update": {"TableName": table(EVENTS_TABLE_ENV).name, **arguments}}
         _write_with_profile(event, update, "Event profile change")
@@ -573,9 +666,13 @@ def change_event_profile(event: ExamEvent) -> None:
 
 
 def _refused_change(event_id: str) -> DomainError:
-    """Tell why the conditional change of profile failed: event deleted (404) or with exams (409).
+    """Tell why the conditional change of profile failed, re-reading the event.
 
-    The re-read is strongly consistent, so it sees the concurrent write.
+    In the order of the route's answers: event deleted (404), event with
+    exams (409, the profile is locked), otherwise its status changed
+    meanwhile, or the exams came and went (409 "Outra alteração está em
+    andamento. Tente de novo."; #212). The re-read is strongly consistent, so
+    it sees the concurrent write.
 
     Raises:
         ServiceUnavailableError: If the re-read kept throttling (503).
@@ -583,7 +680,9 @@ def _refused_change(event_id: str) -> DomainError:
     item = get_item_or_busy(table(EVENTS_TABLE_ENV), {"id": event_id}, ConsistentRead=True)
     if not item:
         return NotFoundError(MSG_EVENT_NOT_FOUND)
-    return ConflictError(MSG_EVENT_PROFILE_LOCKED)
+    if int(item.get(EXAM_COUNT, 0)) > 0:
+        return ConflictError(MSG_EVENT_PROFILE_LOCKED)
+    return ConflictError(MSG_EVENT_TRY_AGAIN)
 
 
 def _profile_error(profile_id: str) -> DomainError:
@@ -610,9 +709,10 @@ def _condition_error(
     """Translate the failed conditions of the event-with-profile transaction.
 
     In the order of the route's answers: event deleted (404), profile missing
-    (404) or not ready (409), event with exams (409). Returns None when no
-    condition failed (e.g. only a transaction conflict) or when a new event's
-    id already existed (a UUID collision, left as the original error).
+    (404) or not ready (409), event with exams (409), status changed
+    meanwhile (409 "try again", #212). Returns None when no condition failed
+    (e.g. only a transaction conflict) or when a new event's id already
+    existed (a UUID collision, left as the original error).
 
     Raises:
         ServiceUnavailableError: If a re-read kept throttling (503).
