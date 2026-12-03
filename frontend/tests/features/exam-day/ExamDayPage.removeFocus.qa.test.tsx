@@ -4,7 +4,9 @@
  * the sheet that already shows the change.
  *
  * - "Fechar" before the reload is over, with the lists answering one at a time, in any order: the
- *   focus is never on the page between two answers, and ends on "Abrir exame".
+ *   focus is never on the page between two answers, and ends on "Abrir exame". With an older
+ *   API's 400 "Evento encerrado" (#210), the closed event keeps "Remover presença", which keeps
+ *   the focus.
  * - The reload started again while it runs (another reason to reload): the focus still follows.
  * - The examiner moves the focus within the row, to another row or to the list region meanwhile:
  *   it stays there.
@@ -20,7 +22,7 @@
  */
 import { focusManager, type QueryClient } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
-import { http } from 'msw';
+import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { queryKeys } from '../../../src/api/queries';
@@ -206,8 +208,14 @@ describe('exam day, "Remover presença": the focus after the dialog and the shee
         },
         order: ['events', 'exams', 'students'],
       },
-      { what: 'closed', change: closeOpenEvent, order: ['events', 'students', 'exams'] },
-      { what: 'closed', change: closeOpenEvent, order: ['exams', 'students', 'events'] },
+      // Before #210 a closed event refused the removal too, with these orders; now it takes it.
+      {
+        what: 'decided',
+        change: () => {
+          decideInProgress(db);
+        },
+        order: ['events', 'students', 'exams'],
+      },
     ];
     it.each(orders)(
       'rn020 $what, answers in the order $order: the focus is never on the page, and ends on "Abrir exame"',
@@ -229,6 +237,43 @@ describe('exam day, "Remover presença": the focus after the dialog and the shee
           within(rowOf('Helena Prado')).getByRole('link', { name: OPEN_HELENA }),
           `o foco está em ${describeFocus()}`,
         ).toHaveFocus();
+      },
+    );
+
+    it.each<{ order: ListName[] }>([
+      { order: ['events', 'students', 'exams'] },
+      { order: ['exams', 'students', 'events'] },
+    ])(
+      'rn020 an older API\'s 400 "Evento encerrado" (during the deploy), answers in the order $order: the closed event keeps "Remover presença", and the focus stays on it (#210)',
+      async ({ order }) => {
+        const { queryClient, gates } = await closeRefusalBeforeReload(() => {
+          closeOpenEvent();
+          server.use(
+            http.delete(
+              HELENA_URL,
+              () => HttpResponse.json({ message: 'Evento encerrado' }, { status: 400 }),
+              { once: true },
+            ),
+          );
+        });
+        const button = within(rowOf('Helena Prado')).getByRole('button', { name: REMOVE_HELENA });
+        for (const name of order) {
+          gates[name].release();
+          await waitFor(() => {
+            expect(fetchingOf(queryClient, name)).toBe(0);
+          });
+          await tick();
+          expect(focusIsOnPage(), `depois de "${name}": o foco está em ${describeFocus()}`).toBe(
+            false,
+          );
+        }
+        await settle(queryClient);
+        expect(screen.getByRole('note')).toHaveTextContent('Evento encerrado');
+        expect(
+          within(rowOf('Helena Prado')).getByRole('button', { name: REMOVE_HELENA }),
+          'o mesmo botão continua na linha',
+        ).toBe(button);
+        expect(button, `o foco está em ${describeFocus()}`).toHaveFocus();
       },
     );
 

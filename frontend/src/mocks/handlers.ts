@@ -1330,7 +1330,8 @@ export function createHandlers({
     // RN020, in the order of the table in `backend/README.md` ("Remoção de presença"): an
     // attendance confirmed by mistake is undone. The exam and its marks go away at once (the API
     // deletes the marks in the background; nobody reads them after the exam is gone), and the
-    // student is free again: `exam_in_progress` comes from the exams, so it turns `null`.
+    // student is free again: `exam_in_progress` comes from the exams, so it turns `null`. An open
+    // or a closed event alike (#210): the closed one stays closed, and still takes no attendance.
     http.delete(url('/events/:id/exams/:studentId'), ({ request, params }) => {
       const claims = claimsFrom(request);
       if (!claims) return unauthorized();
@@ -1341,9 +1342,7 @@ export function createHandlers({
         (candidate) => candidate.event_id === event.id && candidate.student_id === params.studentId,
       );
       if (!exam) return errorResponse(404, MSG_EXAM_NOT_FOUND);
-      // Decided comes before closed, as in the marking.
       if (exam.status !== 'IN_PROGRESS') return errorResponse(409, MSG_EXAM_DECIDED);
-      if (event.status !== 'OPEN') return badRequest(MSG_EVENT_CLOSED);
       db.exams = db.exams.filter((candidate) => candidate !== exam);
       db.answers = db.answers.filter((answer) => answer.exam_id !== exam.id);
       const item = db.students.find((candidate) => candidate.student.id === exam.student_id);

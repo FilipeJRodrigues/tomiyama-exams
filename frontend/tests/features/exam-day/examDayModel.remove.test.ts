@@ -1,8 +1,9 @@
 /**
  * Exam day model (§ 6.3) for the removal of an attendance confirmed by mistake (RN020, #199):
- * where "Remover presença" shows, the ids of the exam the screen knows, the question of the
- * confirmation and the exams this session saw go away, which never come back (neither from a
- * stale reload nor from the 201 kept by `mergeCreatedExams`).
+ * where "Remover presença" shows (open or closed event, #210), the ids of the exam the screen
+ * knows, the question of the confirmation (its last sentence in a closed event) and the exams
+ * this session saw go away, which never come back (neither from a stale reload nor from the 201
+ * kept by `mergeCreatedExams`).
  */
 import { describe, expect, it } from 'vitest';
 
@@ -97,19 +98,49 @@ describe('exam day model, removal of an attendance (§ 6.3, RN020, #199)', () =>
   );
   const entry = (id: string) => roster.find((item) => item.student.id === id)!;
 
-  it('rn020 "Remover presença" for a present student whose exam is in progress, in an open event', () => {
-    expect(canRemoveAttendance(entry('em-andamento'), open)).toBe(true);
+  it('rn020 "Remover presença" for a present student whose exam is in progress', () => {
+    expect(canRemoveAttendance(entry('em-andamento'))).toBe(true);
     // The exams list does not bring the exam yet: `exam_in_progress` here says it is in progress.
-    expect(canRemoveAttendance(entry('sem-lista'), open)).toBe(true);
+    expect(canRemoveAttendance(entry('sem-lista'))).toBe(true);
   });
 
-  it('rn020 never for a decided exam, a closed event, a student held elsewhere or one without exam', () => {
-    expect(canRemoveAttendance(entry('aprovado'), open)).toBe(false);
-    expect(canRemoveAttendance(entry('reprovado'), open)).toBe(false);
-    expect(canRemoveAttendance(entry('em-andamento'), closed)).toBe(false);
-    expect(canRemoveAttendance(entry('sem-lista'), closed)).toBe(false);
-    expect(canRemoveAttendance(entry('preso'), open)).toBe(false);
-    expect(canRemoveAttendance(entry('livre'), open)).toBe(false);
+  it('rn020 never for a decided exam, a student held elsewhere or one without exam', () => {
+    expect(canRemoveAttendance(entry('aprovado'))).toBe(false);
+    expect(canRemoveAttendance(entry('reprovado'))).toBe(false);
+    expect(canRemoveAttendance(entry('preso'))).toBe(false);
+    expect(canRemoveAttendance(entry('livre'))).toBe(false);
+  });
+
+  describe('closed event (#210, decision of 2026-12-02)', () => {
+    it('rn020 "Remover presença" also in a closed event, without reopening it, while "Abrir exame" stays', () => {
+      expect(canRemoveAttendance(entry('em-andamento'))).toBe(true);
+      expect(canRemoveAttendance(entry('sem-lista'))).toBe(true);
+      expect(rosterAction(entry('em-andamento'), closed)).toBe('open');
+      expect(rosterAction(entry('sem-lista'), closed)).toBe('open');
+    });
+
+    it('rn016 still no "Confirmar presença" in a closed event, also after the removal', () => {
+      expect(rosterAction(entry('livre'), closed)).toBe('none');
+      // After the removal the student is free, as before the attendance: no action here.
+      const removed = new Set(['exame-em-andamento']);
+      const after = buildRoster(
+        [student('em-andamento', marker('exame-em-andamento', HERE))],
+        visibleExams([exam('em-andamento')], [], removed),
+        HERE,
+        removed,
+      )[0]!;
+      expect(after).toMatchObject({ present: false, heldElsewhere: null });
+      expect(canRemoveAttendance(after)).toBe(false);
+      expect(rosterAction(after, closed)).toBe('none');
+      expect(rosterAction(after, open)).toBe('confirm');
+    });
+
+    it('rn020 never for a decided exam or a student held elsewhere in a closed event', () => {
+      expect(canRemoveAttendance(entry('aprovado'))).toBe(false);
+      expect(canRemoveAttendance(entry('reprovado'))).toBe(false);
+      expect(canRemoveAttendance(entry('preso'))).toBe(false);
+      expect(rosterAction(entry('preso'), closed)).toBe('openElsewhere');
+    });
   });
 
   it('rn020 the ids the screen knows: the exam of the list and the exam_in_progress of this event', () => {
@@ -128,17 +159,32 @@ describe('exam day model, removal of an attendance (§ 6.3, RN020, #199)', () =>
   });
 
   it('rn020 the question with 0, 1 and N marks, and without the number when the read failed', () => {
-    expect(removeAttendanceQuestion('Ana Souza', 0)).toBe(
+    expect(removeAttendanceQuestion('Ana Souza', 0, 'OPEN')).toBe(
       'Remover a presença de Ana Souza? O exame será apagado. O aluno volta a poder ter a presença confirmada.',
     );
-    expect(removeAttendanceQuestion('Ana Souza', 1)).toBe(
+    expect(removeAttendanceQuestion('Ana Souza', 1, 'OPEN')).toBe(
       'Remover a presença de Ana Souza? O exame e 1 marcação serão apagados. O aluno volta a poder ter a presença confirmada.',
     );
-    expect(removeAttendanceQuestion('Ana Souza', 5)).toBe(
+    expect(removeAttendanceQuestion('Ana Souza', 5, 'OPEN')).toBe(
       'Remover a presença de Ana Souza? O exame e as 5 marcações serão apagados. O aluno volta a poder ter a presença confirmada.',
     );
-    expect(removeAttendanceQuestion('Ana Souza', null)).toBe(
+    expect(removeAttendanceQuestion('Ana Souza', null, 'OPEN')).toBe(
       'Remover a presença de Ana Souza? O exame e as marcações feitas serão apagados. O aluno volta a poder ter a presença confirmada.',
+    );
+  });
+
+  it('rn020 in a closed event the last sentence says the student is free for another event (#210)', () => {
+    expect(removeAttendanceQuestion('Ana Souza', 0, 'CLOSED')).toBe(
+      'Remover a presença de Ana Souza? O exame será apagado. O aluno fica livre para ter a presença confirmada em outro evento.',
+    );
+    expect(removeAttendanceQuestion('Ana Souza', 1, 'CLOSED')).toBe(
+      'Remover a presença de Ana Souza? O exame e 1 marcação serão apagados. O aluno fica livre para ter a presença confirmada em outro evento.',
+    );
+    expect(removeAttendanceQuestion('Ana Souza', 5, 'CLOSED')).toBe(
+      'Remover a presença de Ana Souza? O exame e as 5 marcações serão apagados. O aluno fica livre para ter a presença confirmada em outro evento.',
+    );
+    expect(removeAttendanceQuestion('Ana Souza', null, 'CLOSED')).toBe(
+      'Remover a presença de Ana Souza? O exame e as marcações feitas serão apagados. O aluno fica livre para ter a presença confirmada em outro evento.',
     );
   });
 
