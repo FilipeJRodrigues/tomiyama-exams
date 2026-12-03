@@ -1,5 +1,12 @@
-import { Badge, Group, NativeSelect, Stack, Text } from '@mantine/core';
-import { IconAlertTriangle, IconCopy, IconLock, IconTrash, type Icon } from '@tabler/icons-react';
+import { Badge, Button, Group, NativeSelect, Stack, Text } from '@mantine/core';
+import {
+  IconAlertTriangle,
+  IconCopy,
+  IconLock,
+  IconRefresh,
+  IconTrash,
+  type Icon,
+} from '@tabler/icons-react';
 import type { ReactNode, Ref } from 'react';
 
 import type { RequirementProfile } from '../../api/types';
@@ -36,6 +43,13 @@ interface Props {
   isMaster: boolean;
   onChange: (profileId: string) => void;
   selectRef?: Ref<HTMLSelectElement>;
+  /** "Retomar cópia", beside the "Cópia parada" seal, while the copy shown is stalled (#144). */
+  onResume?: () => void;
+  /** The resume is on its way: the button shows it. */
+  resuming?: boolean;
+  resumeRef?: Ref<HTMLButtonElement>;
+  /** What goes under the select and its state (the profile actions, a refusal). */
+  children?: ReactNode;
   /** The load error of the profiles, under the select (the main one is there meanwhile). */
   loadError?: ReactNode;
 }
@@ -45,7 +59,8 @@ interface Props {
  * of the shown one ("Principal", "Copiando… (N de M)", "Cópia parada", "Excluindo…",
  * "Exclusão parada") and, when its items are read only, a lock with the reason. Both are the
  * select's description, under it: a screen reader says them with the select (§ 6.7). The
- * progress is not a live region: it changes every few seconds while the copy goes on.
+ * progress is not a live region: it changes every few seconds while the copy goes on. A stalled
+ * copy has "Retomar cópia" beside its seal (#144, step 4b), so it is in the description too.
  */
 export function ProfilePicker({
   profiles,
@@ -53,6 +68,10 @@ export function ProfilePicker({
   isMaster,
   onChange,
   selectRef,
+  onResume,
+  resuming = false,
+  resumeRef,
+  children,
   loadError,
 }: Props) {
   const state = profileState(profile);
@@ -74,6 +93,18 @@ export function ProfilePicker({
           >
             {seal}
           </Badge>
+        )}
+        {state === 'copyStalled' && onResume && (
+          <Button
+            ref={resumeRef}
+            variant="default"
+            leftSection={<IconRefresh size={18} aria-hidden />}
+            loading={resuming}
+            onClick={onResume}
+            style={{ flex: 'none' }}
+          >
+            Retomar cópia
+          </Button>
         )}
         {reason !== null && (
           <Group gap={6} wrap="nowrap" align="flex-start" style={{ minWidth: 0 }}>
@@ -104,6 +135,7 @@ export function ProfilePicker({
         miw={200}
         maw={480}
       />
+      {children}
       {loadError}
     </Stack>
   );
