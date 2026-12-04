@@ -361,7 +361,13 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
   primeiro."* (ou *"… de N alunos primeiro."*; 409), e nada do pedido é gravado, inclusive
   se a presença for confirmada no mesmo instante. Reabrir continua permitido, e reenviar
   "encerrado" para um evento já encerrado (renomear) é aceito *(decisão do responsável,
-  2026-11-30)*. O encerramento comum continua com essa recusa; para encerrar mesmo assim,
+  2026-11-30)*. Uma edição que não muda a situação (renomear, trocar o perfil) não muda a
+  situação que outro examinador acabou de mudar: se o evento foi encerrado ou reaberto no
+  mesmo instante, *"Outra alteração está em andamento. Tente de novo."* (409), e nada é
+  gravado (#212); e o formulário de edição só envia a situação quando o examinador a muda,
+  então salvar o formulário aberto antes de outro examinador encerrar ou reabrir o evento
+  mantém a situação que ele deixou *(decisão do responsável, 2026-12-03)*.
+  O encerramento comum continua com a recusa dos exames em andamento; para encerrar mesmo assim,
   existe o **encerramento com remoção das presenças pendentes**, só por pedido explícito de
   qualquer examinador (o responsável recebe 403): o pedido leva a lista **exata** dos alunos
   com exame em andamento que o examinador viu, cada um com o seu exame, até **33** por pedido
@@ -521,7 +527,11 @@ Login por e-mail/senha; "Cadastre-se" aberto (cria responsável).
 
 ### 6.5 Faixas, Requisitos e Eventos (examinadores)
 CRUDs simples. Faixas na ordem da graduação (o examinador edita idade mínima e carência; nome,
-kyū, ordem, nível e cores, só o master); eventos do mais recente para o mais antigo, cada um com o seu perfil de requisitos (seletor com os perfis prontos; padrão: o **principal**; só leitura depois que o evento tem exames) *(decisão do responsável, 2026-11-12)*. Requisitos com filtro por faixa (padrão: Branca/Cinza) e por tipo.
+kyū, ordem, nível e cores, só o master); eventos do mais recente para o mais antigo, cada um com o seu perfil de requisitos (seletor com os perfis prontos; padrão: o **principal**; só leitura depois que o evento tem exames) *(decisão do responsável, 2026-11-12)*.
+No formulário de edição, a situação só é enviada quando o examinador a muda: salvar só o nome
+mantém a situação gravada, mesmo que outro examinador tenha encerrado ou reaberto o evento com a
+janela aberta *(decisão do responsável, 2026-12-03)*. Requisitos com filtro por faixa (padrão:
+Branca/Cinza) e por tipo.
 "Encerrar" um evento aberto (na lista de Eventos e no Dia do exame) abre uma confirmação que
 primeiro conta os exames em andamento do evento: com algum, mostra *"Não é possível encerrar o
 evento com exames em andamento. Decida ou remova a presença de 1 aluno primeiro."* (ou *"… de

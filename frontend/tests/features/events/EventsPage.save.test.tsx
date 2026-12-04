@@ -275,9 +275,9 @@ describe('events screen, edit (§ 6.5)', () => {
     expect(date).toHaveValue('01/03/2026');
     await user.click(within(dialog).getByRole('button', { name: 'Salvar' }));
     await dialogGone();
-    expect(writes(requests).map((request) => request.body)).toEqual([
-      { name: 'Exame março/2026', status: 'CLOSED' },
-    ]);
+    // RN016 (#212): a situação não mudou, então o formulário não a envia; o corpo
+    // exato também confere que a data não vai.
+    expect(writes(requests).map((request) => request.body)).toEqual([{ name: 'Exame março/2026' }]);
     expect(stored(MOCK_EVENT_IDS.closed).exam_date).toBe('2026-03-01');
   });
 
