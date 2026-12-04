@@ -59,9 +59,18 @@ export function createInputOf(values: EventFormValues): EventCreateInput {
   return { name: values.name.trim(), exam_date: values.examDate, status: values.status };
 }
 
-/** Body of `PUT /events/{id}`: the name and the status only. */
-export function updateInputOf(values: EventFormValues): EventUpdateInput {
-  return { name: values.name.trim(), status: values.status };
+/**
+ * Body of `PUT /events/{id}`: the name and, only when the examiner changed it, the status
+ * (RN016, #212). `loaded`: the values the dialog opened with (`eventValuesOf` of the event as
+ * the list showed it then), never the list read again with the dialog open, which may already
+ * bring another examiner's closing or reopening. Without `status` the API keeps the stored one,
+ * so saving only a new name does not undo that change (not on a new try after a 409 either).
+ * Changing the status and choosing the loaded one again before saving counts as not changed.
+ * The date never changes, so it is not sent.
+ */
+export function updateInputOf(values: EventFormValues, loaded: EventFormValues): EventUpdateInput {
+  const name = values.name.trim();
+  return values.status === loaded.status ? { name } : { name, status: values.status };
 }
 
 /** Python counts code points, not UTF-16 units: keep the same limit as the API. */
