@@ -54,10 +54,10 @@ interface StatusState {
 
 /**
  * § 6.5 events screen (examiners): the events from the most recent to the oldest, with create,
- * edit (name and status; a closed event may be reopened; the date never changes), "Encerrar" /
- * "Reabrir" (a confirmation of the status alone; with exams in progress, the closing that removes
- * their attendances, #211) and delete dialogs. RN016 is checked by the API; its messages are
- * shown as they come.
+ * edit (name and status; a closed event may be reopened; the date never changes; the status goes
+ * only when changed in the form, #212), "Encerrar" / "Reabrir" (a confirmation of the status
+ * alone; with exams in progress, the closing that removes their attendances, #211) and delete
+ * dialogs. RN016 is checked by the API; its messages are shown as they come.
  */
 export function EventsPage() {
   const events = useEvents();
@@ -169,8 +169,13 @@ export function EventsPage() {
       // The dialog stays open with the API message: a new try may go.
       onError: editorLock.release,
     };
-    if (current) update.mutate({ id: current.id, input: updateInputOf(values) }, done);
-    else create.mutate(createInputOf(values), done);
+    // `current` is the event as the list showed it when the dialog opened (the form's initial
+    // values): the status goes only if the examiner changed it from that one (RN016, #212).
+    if (current) {
+      update.mutate({ id: current.id, input: updateInputOf(values, eventValuesOf(current)) }, done);
+    } else {
+      create.mutate(createInputOf(values), done);
+    }
   };
 
   const openDelete = (event: ExamEvent) => {

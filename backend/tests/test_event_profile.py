@@ -689,9 +689,13 @@ def test_rn016_event_with_a_stored_profile_is_written_with_the_profile_check(
         }
         assert check["ExpressionAttributeValues"] == {":ready": "READY"}
     update = sent[1][0]["Update"]
+    # The change keeps the event open: written only while it is still open (#212).
     assert update["ConditionExpression"] == (
         "attribute_exists(id) AND (attribute_not_exists(exam_count) OR exam_count = :zero)"
+        " AND #status = :kept"
     )
+    assert update["ExpressionAttributeNames"]["#status"] == "status"
+    assert update["ExpressionAttributeValues"][":kept"] == "OPEN"
 
 
 LEAVE_READY = pytest.mark.parametrize(

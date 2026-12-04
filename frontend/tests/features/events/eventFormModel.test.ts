@@ -41,7 +41,7 @@ describe('event form model', () => {
   it('rn016 the PUT carries only the name and the status (the date never changes)', () => {
     const values = eventValuesOf(makeEvent('a', { name: 'Exame', status: 'CLOSED' }));
     expect(values).toEqual({ name: 'Exame', examDate: '2027-03-20', status: 'CLOSED' });
-    expect(updateInputOf({ ...values, name: ' Novo nome ', status: 'OPEN' })).toEqual({
+    expect(updateInputOf({ ...values, name: ' Novo nome ', status: 'OPEN' }, values)).toEqual({
       name: 'Novo nome',
       status: 'OPEN',
     });

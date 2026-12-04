@@ -7,7 +7,9 @@
 - ``PUT /events/{id}``: edit ``name`` and ``status`` (reopening is allowed;
   closing an open event only without exams in progress, #198);
   ``exam_date`` is immutable; ``profile_id`` changes only while the event has
-  no exams.
+  no exams. An edit that keeps the status read (open or closed, with or
+  without a change of profile) is written only while the event still has
+  that status (#198, #212).
 - ``DELETE /events/{id}``: remove an event without exams.
 - ``POST /events/{id}/close``: close an open event removing, in the same
   transaction, the attendances of its exams in progress, listed exactly in
@@ -20,9 +22,10 @@ Order of the refusals of ``PUT /events/{id}``: 401/403, invalid id or event
 not found (404), body or field invalid (400; the fields are checked against
 the stored event, e.g. the immutable date), new profile not found (404) or
 not ready (409), event with exams (409, change of profile), closing with
-exams in progress (409), closed event reopened by someone else while it was
-being edited, or event held by a transaction (409 "try again"). Nothing is
-written in any of them.
+exams in progress (409), event whose status changed while it was being
+edited by an edit that keeps the status read (an open event closed, or a
+closed event reopened, by someone else; #198, #212), or event held by a
+transaction (409 "try again"). Nothing is written in any of them.
 """
 
 import logging
@@ -148,6 +151,52 @@ def _keep_closed(updated: ExamEvent) -> None:
         raise ConflictError(MSG_EVENT_TRY_AGAIN)
 
 
+def _keep_open(updated: ExamEvent) -> None:
+    """Write an edit of an open event that keeps it open (renaming; RN016, #212).
+
+    The write is conditioned on the event still being open: if another
+    examiner closed it meanwhile (by ``PUT`` or by ``POST /events/{id}/close``,
+    which may also have removed its attendances), writing ``OPEN`` would
+    reopen it without anyone asking. The edit is then refused with 409 "try
+    again" and nothing is written; the event stays closed as the other
+    examiner left it. Closed and reopened meanwhile, the event is open at
+    the write and the edit is written.
+
+    Raises:
+        ConflictError: If the event was closed meanwhile, or a transaction
+            kept holding it (409 "try again").
+        NotFoundError: If the event was deleted meanwhile.
+        ServiceUnavailableError: If the write or the re-read kept throttling (503).
+    """
+    if not event_repo.save_open_event(updated):
+        raise ConflictError(MSG_EVENT_TRY_AGAIN)
+
+
+def _change_profile(existing: ExamEvent, updated: ExamEvent) -> None:
+    """Write an edit that changes the event's profile (the caller checked the new one).
+
+    Keeping the status read, the write is conditioned on the event still
+    having it (``change_event_profile``; #212): closed meanwhile, an open
+    event is not reopened, and reopened meanwhile, a closed one is not closed
+    again (409 "try again", nothing written). Reopening or closing in the
+    same request is written whatever the stored status is
+    (``change_event_profile_and_status``): reopening is asked on purpose, and
+    an event without exams has none in progress.
+
+    Raises:
+        ConflictError: If the event has exams (409, the profile is locked),
+            the new profile is not ready, or the status changed meanwhile
+            (409 "try again").
+        NotFoundError: If the event was deleted meanwhile, or the new profile
+            does not exist (any more).
+        ServiceUnavailableError: If the write or a re-read kept throttling (503).
+    """
+    if updated.status == existing.status:
+        event_repo.change_event_profile(updated)
+    else:
+        event_repo.change_event_profile_and_status(updated)
+
+
 @api_handler
 def list_events(event: Event, context: Any) -> Response:
     """List events from the most recent to the oldest."""
@@ -184,7 +233,9 @@ def update_event(event: Event, context: Any) -> Response:
     """Edit an event's name, status and, while it has no exams, requirement profile.
 
     Closing an open event is refused while it has exams in progress (RN016,
-    #198); that refusal comes after the profile's.
+    #198); that refusal comes after the profile's. An edit that keeps the
+    status read is refused with 409 "try again" if another examiner changed
+    it meanwhile (#212); reopening is written whatever the stored status is.
     """
     user = current_user(event)
     require_examiner(user)
@@ -198,13 +249,17 @@ def update_event(event: Event, context: Any) -> Response:
         # covers a closing in the same request.
         if exam_repo.event_has_exams(existing.id):
             raise ConflictError(MSG_EVENT_PROFILE_LOCKED)
-        event_repo.change_event_profile(updated)
+        _change_profile(existing, updated)
     elif event_rules.is_closing(existing, updated):
         _close_event(updated)
     elif not updated.is_open:
         # Closed before and after: only if it is still closed when written.
         _keep_closed(updated)
+    elif existing.is_open:
+        # Open before and after: only if it is still open when written (#212).
+        _keep_open(updated)
     else:
+        # Reopening, asked on purpose: whatever the status is when written.
         event_repo.save_event(updated)
     logger.info(
         "Event %s updated by %s (status %s, profile %s)",
