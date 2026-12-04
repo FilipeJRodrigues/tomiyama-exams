@@ -93,9 +93,13 @@ async function settle() {
   });
 }
 
-/** `setInterval` and `Date` held (dialogs keep working: frames on `setTimeout`). */
+/**
+ * `setInterval`, `Date` and `performance` held (dialogs keep working: frames on `setTimeout`).
+ * `performance` is the clock of the records of the profiles (`profileClock`): the end of the
+ * copy and the start of each list read are compared on it.
+ */
 function holdClock() {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date', 'performance'] });
   const request = Object.getOwnPropertyDescriptor(window, 'requestAnimationFrame');
   const cancel = Object.getOwnPropertyDescriptor(window, 'cancelAnimationFrame');
   Object.defineProperty(window, 'requestAnimationFrame', {
@@ -356,10 +360,15 @@ describe('"Novo perfil": races and keyboard (qa, #144 4b)', () => {
     await user.type(screen.getByLabelText(/^Senha/), 'senha-teste');
     await user.click(screen.getByRole('button', { name: 'Entrar' }));
     await screen.findByRole('button', { name: 'Sair' });
-    // The items of the profile answer 404 now (for this user, it is just a profile).
+    // The items of the profile answer 404 now (for this user, it is just a profile): it is gone
+    // on the server. As in the API, the list of profiles read after that 404 no longer has it
+    // (both read the same item of the profiles, consistently: `backend/README.md`). A mock list
+    // that still had it could land before the screen drew the profile gone, and the screen
+    // would stay on it with the error of its items, which the API never brings about.
     server.use(
       http.get(REQUIREMENTS_URL, ({ request }) => {
         if (new URL(request.url).searchParams.get('profile_id') !== id) return undefined;
+        db.requirementProfiles = db.requirementProfiles.filter((profile) => profile.id !== id);
         return HttpResponse.json(
           { message: 'Perfil de requisitos não encontrado' },
           { status: 404 },
@@ -375,10 +384,13 @@ describe('"Novo perfil": races and keyboard (qa, #144 4b)', () => {
     });
     retryWaits.length = 0;
     await user.selectOptions(profileSelect(), `${NEW_NAME} (copiando)`);
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Perfil de requisitos não encontrado',
-    );
+    // The notice of the profile gone (not the error of its items, which has the same message):
+    // drawn with the main profile, in the same render.
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Perfil de requisitos não encontrado');
+    expect(alert).toHaveTextContent('A lista mostra agora o perfil principal.');
     expect(retryWaits).toEqual([]);
     expect(profileSelect()).toHaveValue('main');
+    expect(screen.queryByText('Não foi possível carregar os requisitos')).toBeNull();
   });
 });

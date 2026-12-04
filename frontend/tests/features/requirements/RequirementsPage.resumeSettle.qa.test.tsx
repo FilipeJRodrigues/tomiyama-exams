@@ -185,7 +185,8 @@ describe('a read started before the 202 of "Retomar cópia" (qa, #144 4b retest)
   });
 
   it('rn017 a reread started before the 202, read on the server after it with the copy ended: ready', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    // `performance` too: the clock of the records of the profiles (`profileClock`).
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date', 'performance'] });
     stored(SUMMER).copy_stalled = false;
     const { user, queryClient } = await openRequirements('examiner');
     await user.selectOptions(profileSelect(), 'Perfil de verão (copiando)');
