@@ -17,10 +17,16 @@
  *   profile whose read started less than `COPY_END_SECOND_READ_MS` after the end is read once
  *   more, that long after it landed (`useRequirements`); the start of each list read is kept
  *   for that (by the query hash of the list).
+ * - **The copies it resumed** (`POST /requirement-profiles/{id}/copy`): when the 202 came, and
+ *   the profile in it. The resume writes a new sign of life, so the copy does not look stalled
+ *   again for 15 minutes (`backend/README.md`, "A cópia em segundo plano"). A read of the
+ *   profiles that started before that 202 (the list, reloaded when the window gets the focus
+ *   back, or the reread of the profile) and shows the copy stalled was read on the server before
+ *   the resume: it never takes the profile back to "Cópia parada" (`settleResumedCopy`).
  */
 import type { QueryClient } from '@tanstack/react-query';
 
-import { foldText } from '../lib/text';
+import { compareByName } from '../lib/text';
 import type { RequirementProfile } from './types';
 
 /** How long after its creation a 404 of a profile created by this session is taken as passing. */
@@ -39,6 +45,8 @@ interface SessionLog {
   copyEnds: Map<string, number>;
   /** Query hash of a requirements list → when its last read that worked started. */
   listReads: Map<string, number>;
+  /** id → the last resume of its copy: when the 202 came (`Date.now()`) and the profile in it. */
+  resumes: Map<string, { at: number; profile: RequirementProfile }>;
 }
 
 const sessions = new WeakMap<QueryClient, SessionLog>();
@@ -46,7 +54,7 @@ const sessions = new WeakMap<QueryClient, SessionLog>();
 function logOf(queryClient: QueryClient): SessionLog {
   let log = sessions.get(queryClient);
   if (!log) {
-    log = { created: new Map(), copyEnds: new Map(), listReads: new Map() };
+    log = { created: new Map(), copyEnds: new Map(), listReads: new Map(), resumes: new Map() };
     sessions.set(queryClient, log);
   }
   return log;
@@ -98,19 +106,47 @@ export function needsSecondRead(
   return startedAt < endedAt + COPY_END_SECOND_READ_MS;
 }
 
+/**
+ * The API answered 202 for the resume of this profile's copy (`POST
+ * /requirement-profiles/{id}/copy`), with `profile` copying again.
+ */
+export function recordResumedCopy(queryClient: QueryClient, profile: RequirementProfile): void {
+  logOf(queryClient).resumes.set(profile.id, { at: Date.now(), profile });
+}
+
+/**
+ * A profile read (`read`, from a request that started at `startedAt`, by `Date.now()`), as it
+ * may go to the cache after this session resumed its copy. A read that started before the 202
+ * of the last resume (or in the same millisecond) and shows the copy stalled was read on the
+ * server before the resume, which wrote a new sign of life: the profile stays as the cache has
+ * it (`cached`, the list of profiles as it is when the read lands) or, when the cache no longer
+ * has it, as the 202 brought it. Any other read goes in as read: one that started after the 202,
+ * or one that shows the copy going on, ended or the profile being deleted.
+ */
+export function settleResumedCopy(
+  queryClient: QueryClient,
+  read: RequirementProfile,
+  cached: readonly RequirementProfile[] | undefined,
+  startedAt: number,
+): RequirementProfile {
+  if (read.status !== 'COPYING' || !read.copy_stalled) return read;
+  const resume = sessions.get(queryClient)?.resumes.get(read.id);
+  if (resume === undefined || startedAt > resume.at) return read;
+  return cached?.find((item) => item.id === read.id) ?? resume.profile;
+}
+
 /** Drops what the session did and saw of the profiles (end of session). */
 export function forgetRecentProfiles(queryClient: QueryClient): void {
   sessions.delete(queryClient);
 }
 
-/** Order of the API: the main profile first, then by name without case and accents, then id. */
+/**
+ * Order of the API (`sorted_profiles`): the main profile first, then `name_sort_key` (the name
+ * without case and accents, the name as written, the id, by code point; `compareByName`).
+ */
 function compareProfiles(a: RequirementProfile, b: RequirementProfile): number {
   if (a.is_main !== b.is_main) return a.is_main ? -1 : 1;
-  const folded = foldText(a.name).localeCompare(foldText(b.name), 'pt-BR');
-  if (folded !== 0) return folded;
-  if (a.name !== b.name) return a.name < b.name ? -1 : 1;
-  if (a.id === b.id) return 0;
-  return a.id < b.id ? -1 : 1;
+  return compareByName(a, b);
 }
 
 /**

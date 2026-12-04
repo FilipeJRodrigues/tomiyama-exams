@@ -58,7 +58,7 @@ import { MAIN_PROFILE, MAIN_PROFILE_ID } from '../api/types';
 import { decodeMockToken, type MockClaims } from '../auth/mockToken';
 import { EXAMINER_GROUP, isMasterFromGroups } from '../auth/types';
 import { ageInYears, formatDate, parseIsoDate, todayIso } from '../lib/dates';
-import { foldText } from '../lib/text';
+import { compareByName, foldText } from '../lib/text';
 import {
   MOCK_COPY_STEP,
   createMockDb,
@@ -506,11 +506,12 @@ function findProfile(db: MockDb, id: string): RequirementProfile | null {
 }
 
 /**
- * Like `list_profiles`: the main one first, then the others by name, ignoring case and accents
- * ("Álvaro" before "beta").
+ * Like `list_profiles` (`sorted_profiles`): the main one first, then the others by
+ * `name_sort_key`, ignoring case and accents ("Álvaro" before "beta"), by code point ("Perfil
+ * (antigo)" before "Perfil - novo"), then by the name as written and the id.
  */
 function listProfiles(db: MockDb): RequirementProfile[] {
-  const others = [...db.requirementProfiles].sort((a, b) => nameCollator.compare(a.name, b.name));
+  const others = [...db.requirementProfiles].sort(compareByName);
   return [{ ...MAIN_PROFILE }, ...others.map((profile) => ({ ...profile }))];
 }
 

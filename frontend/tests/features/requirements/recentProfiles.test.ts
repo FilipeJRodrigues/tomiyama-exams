@@ -1,8 +1,9 @@
 /**
  * What the session did or saw of the requirement profiles a moment ago (#144, step 4b): the
  * profiles it created (a 404 or a list without them is passing for a few seconds), the end of a
- * copy (a list read right after it is read once more ~2 s later) and the place of a new profile in
- * the list (the order of the API). Per `QueryClient`, dropped at the end of the session.
+ * copy (a list read right after it is read once more ~2 s later), the copies it resumed (a read
+ * that started before the 202 never shows the copy stalled again) and the place of a new profile
+ * in the list (the order of the API). Per `QueryClient`, dropped at the end of the session.
  */
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +20,8 @@ import {
   recordCopyEnd,
   recordCreatedProfile,
   recordListRead,
+  recordResumedCopy,
+  settleResumedCopy,
   withProfile,
 } from '../../../src/api/recentProfiles';
 import { MAIN_PROFILE, type RequirementProfile } from '../../../src/api/types';
@@ -63,6 +66,24 @@ describe('recent requirement profiles (#144)', () => {
     expect(isRecentlyCreated(session, 'novo')).toBe(true);
     vi.advanceTimersByTime(1);
     expect(isRecentlyCreated(session, 'novo')).toBe(false);
+  });
+
+  it('rn017 places a new profile as name_sort_key orders it: by code point, not by the language', () => {
+    const list = [MAIN_PROFILE, profile('a', 'Perfil - novo'), profile('c', 'Perfil x')];
+    expect(withProfile(list, profile('b', 'Perfil (antigo)')).map((item) => item.name)).toEqual([
+      'Principal',
+      'Perfil (antigo)',
+      'Perfil - novo',
+      'Perfil x',
+    ]);
+    // The same name without case and accents: the name as written, then the id.
+    const twins = [MAIN_PROFILE, profile('a', 'Verão'), profile('c', 'verao')];
+    expect(withProfile(twins, profile('b', 'Verao')).map((item) => item.name)).toEqual([
+      'Principal',
+      'Verao',
+      'Verão',
+      'verao',
+    ]);
   });
 
   it('places a new profile where the API lists it; one already there keeps its place', () => {
@@ -120,14 +141,86 @@ describe('recent requirement profiles (#144)', () => {
     expect(needsSecondRead(session, SENSEI.id, 'lista')).toBe(false);
   });
 
+  describe('a copy resumed by the session', () => {
+    const stalled: RequirementProfile = {
+      ...SUMMER,
+      status: 'COPYING',
+      copied_items: 8,
+      copy_updated_at: '2026-11-20T12:06:00+00:00',
+      copy_stalled: true,
+    };
+    const resumed: RequirementProfile = {
+      ...stalled,
+      copy_updated_at: '2026-12-03T13:00:00+00:00',
+      copy_stalled: false,
+    };
+
+    it('rn017 a read that started before the 202 (or in the same millisecond) does not show it stalled again', () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 3, 10) });
+      const session = new QueryClient();
+      const before = Date.now();
+      vi.advanceTimersByTime(1);
+      recordResumedCopy(session, resumed);
+      const progressed = { ...resumed, copied_items: 16 };
+      // As the cache has it (the 202, or a reread after it with the progress).
+      expect(settleResumedCopy(session, stalled, [MAIN_PROFILE, progressed], before)).toBe(
+        progressed,
+      );
+      expect(settleResumedCopy(session, stalled, [MAIN_PROFILE, resumed], Date.now())).toBe(
+        resumed,
+      );
+      // The cache no longer has it (or has no list): as the 202 brought it.
+      expect(settleResumedCopy(session, stalled, [MAIN_PROFILE], before)).toEqual(resumed);
+      expect(settleResumedCopy(session, stalled, undefined, before)).toEqual(resumed);
+    });
+
+    it('rn017 a read that started after the 202 goes in as read, stalled too (15 min later)', () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 3, 10) });
+      const session = new QueryClient();
+      recordResumedCopy(session, resumed);
+      vi.advanceTimersByTime(1);
+      expect(settleResumedCopy(session, stalled, [MAIN_PROFILE, resumed], Date.now())).toBe(
+        stalled,
+      );
+    });
+
+    it('rn017 a read that does not show the copy stalled goes in as read', () => {
+      const session = new QueryClient();
+      const before = Date.now();
+      recordResumedCopy(session, resumed);
+      const cached = [MAIN_PROFILE, resumed];
+      const older = { ...stalled, copy_stalled: false };
+      const ready: RequirementProfile = { ...resumed, status: 'READY' };
+      const deleting: RequirementProfile = { ...stalled, status: 'DELETING' };
+      expect(settleResumedCopy(session, older, cached, before)).toBe(older);
+      expect(settleResumedCopy(session, ready, cached, before)).toBe(ready);
+      expect(settleResumedCopy(session, deleting, cached, before)).toBe(deleting);
+    });
+
+    it('only for the profile resumed, and only in that session', () => {
+      const session = new QueryClient();
+      const other = new QueryClient();
+      const before = Date.now();
+      recordResumedCopy(session, resumed);
+      const otherStalled = { ...stalled, id: 'outro' };
+      expect(settleResumedCopy(session, otherStalled, [MAIN_PROFILE, resumed], before)).toBe(
+        otherStalled,
+      );
+      expect(settleResumedCopy(other, stalled, [MAIN_PROFILE, resumed], before)).toBe(stalled);
+    });
+  });
+
   it('the end of the session forgets it all', () => {
     const session = new QueryClient();
     recordCreatedProfile(session, 'novo');
     recordCopyEnd(session, SUMMER.id);
     recordListRead(session, 'lista', Date.now());
+    recordResumedCopy(session, { ...SUMMER, copy_stalled: false });
     forgetRecentProfiles(session);
     expect(isRecentlyCreated(session, 'novo')).toBe(false);
     expect(needsSecondRead(session, SUMMER.id, 'lista')).toBe(false);
+    const stalled: RequirementProfile = { ...SUMMER, status: 'COPYING', copy_stalled: true };
+    expect(settleResumedCopy(session, stalled, undefined, 0)).toBe(stalled);
   });
 
   describe('the real wait before a profile just created is read again', () => {

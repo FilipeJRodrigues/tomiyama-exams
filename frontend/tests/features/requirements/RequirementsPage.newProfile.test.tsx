@@ -421,9 +421,10 @@ describe('"Novo perfil" (§ 6.5, #144)', () => {
       expect(profileSelect()).toHaveValue('perfil-parado');
       expect(profileOptions()).toContain(`${NEW_NAME} (cópia parada)`);
       expect(within(profileState()).getByText('Cópia parada')).toBeInTheDocument();
-      expect(
-        within(profileState()).getByRole('button', { name: 'Retomar cópia' }),
-      ).toBeInTheDocument();
+      // The button beside the seal, outside the select's description (it keeps its role).
+      const resume = screen.getByRole('button', { name: 'Retomar cópia' });
+      expect(resume).toBeEnabled();
+      expect(profileState()).not.toContainElement(resume);
       expect(screen.getByText(`Perfil “${NEW_NAME}” criado.`)).toBeInTheDocument();
       expect(profileSelect()).toHaveFocus();
       // A stalled copy does not move on its own: it is not read again.

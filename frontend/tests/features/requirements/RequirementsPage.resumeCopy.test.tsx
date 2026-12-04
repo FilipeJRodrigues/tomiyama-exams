@@ -6,6 +6,7 @@
  * end of a copy reloads the profile's list at once and once more ~2 s later: the index of the
  * items is eventually consistent, and the last items copied may be missing from the first reload.
  */
+import { focusManager } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -23,6 +24,7 @@ import {
   type MockDb,
 } from '../../../src/mocks/data';
 import { createHandlers } from '../../../src/mocks/handlers';
+import { Styles, loadStyles } from '../../computedCss';
 import { server, TEST_API_URL } from '../../msw-server';
 import { renderApp } from '../../render';
 import { setViewportWidth } from '../../viewport';
@@ -207,12 +209,13 @@ describe('"Retomar cópia" (§ 6.5, #144)', () => {
     const { user } = await openRequirements('examiner');
     await chooseStalled(user);
     const state = profileState();
-    expect(within(state).getByRole('button', { name: 'Retomar cópia' })).toBeEnabled();
+    expect(resumeButton()).toBeEnabled();
     expect(within(state).getByText(COPYING_LOCK)).toBeInTheDocument();
-    // The seal, the button and the lock are said with the select.
-    expect(profileSelect()).toHaveAccessibleDescription(
-      `Cópia parada Retomar cópia ${COPYING_LOCK}`,
-    );
+    // The seal and the lock are said with the select; the button is not part of that
+    // description (said as a state, it would have no role), but on the line of the state.
+    expect(profileSelect()).toHaveAccessibleDescription(`Cópia parada ${COPYING_LOCK}`);
+    expect(state).not.toContainElement(resumeButton());
+    expect(resumeButton().parentElement).toBe(state.parentElement);
     expect(screen.queryByRole('button', { name: 'Novo requisito' })).not.toBeInTheDocument();
     // Tab from the select reaches it first.
     act(() => {
@@ -259,6 +262,68 @@ describe('"Retomar cópia" (§ 6.5, #144)', () => {
     expect(
       await within(profileState()).findByText(`Copiando… (16 de ${String(TOTAL)})`),
     ).toBeInTheDocument();
+  });
+
+  it('rn017 a reread on its way, read on the server before the resume, lands without taking the profile back to "Cópia parada"', async () => {
+    holdClock();
+    stored(SUMMER).copy_stalled = false;
+    const { user, queryClient } = await openRequirements('examiner');
+    await user.selectOptions(profileSelect(), 'Perfil de verão (copiando)');
+    await within(profileState()).findByText(/^Copiando…/);
+
+    // The copy stalls on the server; the next reread reads it so, and its answer is held.
+    let reach: () => void = () => undefined;
+    const reached = new Promise<void>((resolve) => {
+      reach = resolve;
+    });
+    let open: () => void = () => undefined;
+    const closed = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let hold = true;
+    server.use(
+      http.get(`${PROFILES_URL}/${SUMMER}`, async () => {
+        if (!hold) return undefined;
+        hold = false;
+        stored(SUMMER).copy_stalled = true;
+        const before = { ...stored(SUMMER) };
+        reach();
+        await closed;
+        return HttpResponse.json(before);
+      }),
+    );
+    passTime(PROFILE_REREAD_MS);
+    await act(async () => {
+      await reached;
+    });
+    // The list, read again when the window gets the focus back, shows the copy stalled.
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    try {
+      await within(profileState()).findByText('Cópia parada');
+      await user.click(resumeButton());
+      await screen.findByText('Cópia do perfil “Perfil de verão” retomada.');
+      expect(stored(SUMMER).copy_stalled).toBe(false);
+
+      // The reread read before the resume lands now.
+      open();
+      await until(() => {
+        expect(queryClient.isFetching()).toBe(0);
+      });
+      expect(within(profileState()).queryByText('Cópia parada')).toBeNull();
+      expect(within(profileState()).getByText(/^Copiando…/)).toBeInTheDocument();
+      expect(queryResumeButton()).toBeNull();
+      expect(profileOptions()).toContain('Perfil de verão (copiando)');
+      // The reread goes on, with the progress of the copy resumed.
+      passTime(PROFILE_REREAD_MS);
+      expect(
+        await within(profileState()).findByText(`Copiando… (16 de ${String(TOTAL)})`),
+      ).toBeInTheDocument();
+    } finally {
+      focusManager.setFocused(undefined);
+    }
   });
 
   it('sends one POST for a double click', async () => {
@@ -413,12 +478,42 @@ describe('"Retomar cópia" (§ 6.5, #144)', () => {
     });
   });
 
+  it('on screen, the button sits on the line of the state, between the seal and the reason', async () => {
+    await loadStyles();
+    const { user } = await openRequirements('examiner');
+    await chooseStalled(user);
+    const state = profileState();
+    const row = state.parentElement;
+    if (!row) throw new Error('sem a linha do estado');
+    const [seal, reason] = Array.from(state.children);
+    if (!seal || !reason) throw new Error('sem o selo ou o motivo');
+    expect(seal).toHaveTextContent('Cópia parada');
+    expect(reason).toHaveTextContent(COPYING_LOCK);
+    const styles = await Styles.now();
+    const css = (element: Element, prop: string) => {
+      const winner = styles.declared(element, [prop]);
+      return winner === null ? null : styles.resolve(element, winner.value);
+    };
+    // A wrapping row, in which the description lends its seal and reason (no box of its own).
+    expect([css(row, 'display'), css(row, 'flex-wrap')]).toEqual(['flex', 'wrap']);
+    expect(css(state, 'display')).toBe('contents');
+    // The label and the select a line each; then the seal, the button and the reason.
+    expect(css(screen.getByText('Perfil de requisitos'), 'flex')).toBe('0 0 100%');
+    expect([css(seal, 'order'), css(resumeButton(), 'order'), css(reason, 'order')]).toEqual([
+      '1',
+      '2',
+      '3',
+    ]);
+    expect(css(resumeButton(), 'flex')).toBe('none');
+  });
+
   it('rn017 on the phone (390 px): the button beside the seal, and it works', async () => {
     setViewportWidth(390);
     const { user } = await renderApp({ route: paths.requirements, signedInAs: 'examiner' });
     await screen.findByRole('list', { name: 'Requisitos' });
     await chooseStalled(user);
-    await user.click(within(profileState()).getByRole('button', { name: 'Retomar cópia' }));
+    expect(resumeButton().parentElement).toBe(profileState().parentElement);
+    await user.click(resumeButton());
     expect(
       await screen.findByText('Cópia do perfil “Perfil de verão” retomada.'),
     ).toBeInTheDocument();

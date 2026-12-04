@@ -118,6 +118,34 @@ describe('simulated GET /requirement-profiles', () => {
     });
   });
 
+  it('rn017 orders the others as name_sort_key: by code point, then the name as written, then the id', async () => {
+    const base = profileOf(MOCK_PROFILE_IDS.ready);
+    db.requirementProfiles = [
+      { ...base, id: 'p-novo', name: 'Perfil - novo' },
+      { ...base, id: 'p-sublinhado', name: '_treino' },
+      { ...base, id: 'p-antigo', name: 'Perfil (antigo)' },
+      { ...base, id: 'p-numero', name: '1 treino' },
+    ];
+    const profiles = await listRequirementProfiles(await apiAs('examiner'));
+    // The order Python gives (`sorted_profiles`, "_" before "p"); the collation of pt-BR puts
+    // "_treino" first and "Perfil - novo" before "Perfil (antigo)".
+    expect(profiles.map((profile) => profile.name)).toEqual([
+      'Principal',
+      '1 treino',
+      '_treino',
+      'Perfil (antigo)',
+      'Perfil - novo',
+    ]);
+    // Same name without case and accents: the name as written, then the id.
+    db.requirementProfiles = [
+      { ...base, id: 'p-2', name: 'verao' },
+      { ...base, id: 'p-3', name: 'Verão' },
+      { ...base, id: 'p-1', name: 'Verao' },
+    ];
+    const twins = await listRequirementProfiles(await apiAs('examiner'));
+    expect(twins.map((profile) => profile.name)).toEqual(['Principal', 'Verao', 'Verão', 'verao']);
+  });
+
   it('a fresh simulation has only the main profile; the browser one has the two others', async () => {
     db = createMockDb();
     server.use(...createHandlers({ baseUrl: TEST_API_URL, db }));

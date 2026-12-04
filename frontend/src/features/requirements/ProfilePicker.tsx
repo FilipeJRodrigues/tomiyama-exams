@@ -10,6 +10,7 @@ import {
 import type { ReactNode, Ref } from 'react';
 
 import type { RequirementProfile } from '../../api/types';
+import classes from './ProfilePicker.module.css';
 import {
   profileOptionLabel,
   profileSeal,
@@ -60,7 +61,9 @@ interface Props {
  * "Exclusão parada") and, when its items are read only, a lock with the reason. Both are the
  * select's description, under it: a screen reader says them with the select (§ 6.7). The
  * progress is not a live region: it changes every few seconds while the copy goes on. A stalled
- * copy has "Retomar cópia" beside its seal (#144, step 4b), so it is in the description too.
+ * copy has "Retomar cópia" beside its seal (#144, step 4b), outside the description: a button
+ * read as the select's state would have no role. It comes right after the select (the next Tab
+ * stop), and `ProfilePicker.module.css` shows it between the seal and the reason.
  */
 export function ProfilePicker({
   profiles,
@@ -82,32 +85,20 @@ export function ProfilePicker({
 
   const description =
     seal !== null || reason !== null ? (
-      <Group gap="sm" wrap="wrap" align="center">
+      <>
         {seal !== null && look && (
           <Badge
             variant="light"
             color={look.color}
             size="lg"
             leftSection={SealIcon && <SealIcon size={16} aria-hidden />}
-            style={{ flex: 'none' }}
+            className={classes.seal}
           >
             {seal}
           </Badge>
         )}
-        {state === 'copyStalled' && onResume && (
-          <Button
-            ref={resumeRef}
-            variant="default"
-            leftSection={<IconRefresh size={18} aria-hidden />}
-            loading={resuming}
-            onClick={onResume}
-            style={{ flex: 'none' }}
-          >
-            Retomar cópia
-          </Button>
-        )}
         {reason !== null && (
-          <Group gap={6} wrap="nowrap" align="flex-start" style={{ minWidth: 0 }}>
+          <Group gap={6} wrap="nowrap" align="flex-start" className={classes.reason}>
             {/* Decorative: the sentence says the items are read only. */}
             <IconLock size={18} aria-hidden style={{ flex: 'none', marginTop: 1 }} />
             <Text component="span" size="sm" style={{ overflowWrap: 'anywhere' }}>
@@ -115,8 +106,22 @@ export function ProfilePicker({
             </Text>
           </Group>
         )}
-      </Group>
+      </>
     ) : undefined;
+
+  const resumeButton =
+    state === 'copyStalled' && onResume ? (
+      <Button
+        ref={resumeRef}
+        variant="default"
+        leftSection={<IconRefresh size={18} aria-hidden />}
+        loading={resuming}
+        onClick={onResume}
+        className={classes.resume}
+      >
+        Retomar cópia
+      </Button>
+    ) : null;
 
   return (
     <Stack gap="xs">
@@ -129,9 +134,17 @@ export function ProfilePicker({
           onChange(event.currentTarget.value);
         }}
         description={description}
-        // Under the select, in a block (it has the seal and the lock line).
+        // Under the select: the seal and the lock line, on one line with "Retomar cópia".
         inputWrapperOrder={['label', 'input', 'description', 'error']}
-        descriptionProps={{ component: 'div', mt: 'xs', 'data-profile-state': state }}
+        descriptionProps={{ component: 'div', 'data-profile-state': state }}
+        // "Retomar cópia" right after the select, outside its description.
+        inputContainer={(input) => (
+          <>
+            {input}
+            {resumeButton}
+          </>
+        )}
+        classNames={{ root: classes.picker, description: classes.state }}
         miw={200}
         maw={480}
       />
