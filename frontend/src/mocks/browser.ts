@@ -14,6 +14,7 @@ export async function startMockWorker(baseUrl: string): Promise<void> {
         senseiId: MOCK_USER_IDS.examiner,
         closingDemo: true,
         requirementProfiles: true,
+        stalledCopy: true,
       }),
     }),
   );

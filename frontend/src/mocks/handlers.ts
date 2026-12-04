@@ -17,9 +17,10 @@
  * the belt edit (`update_belt`, `apply_belt_update` in `domain/belts.py`: RN015; only the
  * admin master changes name, kyū, order, level and colors, #142), the
  * requirements CRUD (`handlers/requirements.py`, `build_requirement` in
- * `domain/requirements.py`: RN017) by profile, with the profiles listed and read
- * (`handlers/requirement_profiles.py`, `domain/requirement_profiles.py`, #144; a copy going on
- * advances on each read of its profile) and the events CRUD (`handlers/events.py`,
+ * `domain/requirements.py`: RN017) by profile, with the profiles listed, read, created and their
+ * stalled copy resumed (`handlers/requirement_profiles.py`, `domain/requirement_profiles.py`,
+ * #144; a copy going on advances on each read of its profile) and the events CRUD
+ * (`handlers/events.py`,
  * `domain/events.py`: RN016). The academy screen (§ 6.6) gets the logos
  * (`handlers/logos.py`, `parse_image_upload` in `domain/images.py`: RN012), with a data URL
  * in place of the pre-signed S3 URL.
@@ -57,7 +58,7 @@ import { MAIN_PROFILE, MAIN_PROFILE_ID } from '../api/types';
 import { decodeMockToken, type MockClaims } from '../auth/mockToken';
 import { EXAMINER_GROUP, isMasterFromGroups } from '../auth/types';
 import { ageInYears, formatDate, parseIsoDate, todayIso } from '../lib/dates';
-import { foldText } from '../lib/text';
+import { compareByName, foldName, foldText } from '../lib/text';
 import {
   MOCK_COPY_STEP,
   createMockDb,
@@ -166,6 +167,18 @@ const MSG_PROFILE_ITEMS_DELETING =
   'O perfil está sendo excluído. Os itens dele não podem mais ser alterados.';
 /** `MAX_PROFILE_ID` of `domain/requirement_profiles.py`. */
 const MAX_PROFILE_ID = 64;
+/** `MAX_PROFILE_NAME` and `MAX_PROFILES` (the main one included) of the same module. */
+const MAX_PROFILE_NAME = 60;
+const MAX_PROFILES = 3;
+const MSG_SOURCE_PROFILE_NOT_FOUND = 'Perfil de origem não encontrado';
+const MSG_SOURCE_PROFILE_DELETING = 'O perfil de origem está sendo excluído. Escolha outro perfil.';
+const MSG_SOURCE_PROFILE_COPYING =
+  'O perfil de origem ainda está sendo copiado. Aguarde o fim da cópia.';
+const MSG_PROFILE_LIMIT = `Limite de ${String(MAX_PROFILES)} perfis de requisitos atingido. Exclua um perfil para criar outro.`;
+const MSG_PROFILE_NAME_TAKEN = 'Já existe um perfil de requisitos com este nome';
+const MSG_PROFILE_DELETING = 'O perfil está sendo excluído';
+const MSG_PROFILE_READY = 'A cópia deste perfil já terminou';
+const MSG_COPY_IN_PROGRESS = 'A cópia deste perfil está em andamento. Aguarde.';
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
 /** `include` of `GET /events/{id}/exams` (#211): only `marked_count`. */
 const INCLUDE_MARKED_COUNT = 'marked_count';
@@ -200,6 +213,9 @@ class MockValidationError extends Error {}
 
 /** Conflict with the backend pt-BR message (answered as 409). */
 class MockConflictError extends Error {}
+
+/** Not found with the backend pt-BR message (answered as 404). */
+class MockNotFoundError extends Error {}
 
 type Payload = Record<string, unknown>;
 type StudentFields = Pick<
@@ -490,11 +506,12 @@ function findProfile(db: MockDb, id: string): RequirementProfile | null {
 }
 
 /**
- * Like `list_profiles`: the main one first, then the others by name, ignoring case and accents
- * ("Álvaro" before "beta").
+ * Like `list_profiles` (`sorted_profiles`): the main one first, then the others by
+ * `name_sort_key`, ignoring case and accents ("Álvaro" before "beta"), by code point ("Perfil
+ * (antigo)" before "Perfil - novo"), then by the name as written and the id.
  */
 function listProfiles(db: MockDb): RequirementProfile[] {
-  const others = [...db.requirementProfiles].sort((a, b) => nameCollator.compare(a.name, b.name));
+  const others = [...db.requirementProfiles].sort(compareByName);
   return [{ ...MAIN_PROFILE }, ...others.map((profile) => ({ ...profile }))];
 }
 
@@ -552,6 +569,61 @@ function advanceCopy(db: MockDb, profile: RequirementProfile): void {
   if (step.length === missing.length) profile.status = 'READY';
 }
 
+/**
+ * Like `plan_new_profile` (#144): the source (absent or blank: the main one) exists (404), is not
+ * being deleted (409) and has finished its copy (409); then the limit of 3 profiles, every stored
+ * one counting whatever its status (409; it wins over a taken name); then the name, unique
+ * without case and accents as `check_name_available` folds it (`foldName`, the `fold_name` of
+ * the API: "Straße" and "Strasse" are the same name, "⭐️" and "⭐" are not), "Principal"
+ * included (409). The new profile is `COPYING` from its source, its copy just started (no
+ * progress yet).
+ */
+function planNewProfile(
+  db: MockDb,
+  name: string,
+  sourceId: string | null,
+  createdBy: string,
+): RequirementProfile {
+  const source = findProfile(db, sourceId ?? MAIN_PROFILE_ID);
+  if (!source) throw new MockNotFoundError(MSG_SOURCE_PROFILE_NOT_FOUND);
+  if (source.status === 'DELETING') throw new MockConflictError(MSG_SOURCE_PROFILE_DELETING);
+  if (source.status !== 'READY') throw new MockConflictError(MSG_SOURCE_PROFILE_COPYING);
+  if (1 + db.requirementProfiles.length >= MAX_PROFILES) {
+    throw new MockConflictError(MSG_PROFILE_LIMIT);
+  }
+  const folded = foldName(name);
+  if ([MAIN_PROFILE, ...db.requirementProfiles].some((item) => foldName(item.name) === folded)) {
+    throw new MockConflictError(MSG_PROFILE_NAME_TAKEN);
+  }
+  const now = utcNowIso();
+  return {
+    id: crypto.randomUUID(),
+    name,
+    is_main: false,
+    status: 'COPYING',
+    source_profile_id: source.id,
+    created_by: createdBy,
+    created_at: now,
+    copy_updated_at: now,
+    copied_items: null,
+    total_items: null,
+    copy_stalled: false,
+    delete_updated_at: null,
+    delete_stalled: false,
+  };
+}
+
+/**
+ * Like `check_can_resume`: only a stalled copy is resumed. A profile being deleted (409), ready
+ * (409, the main one too) or whose copy shows signs of life (409) is refused.
+ */
+function resumeRefusal(profile: RequirementProfile): Response | null {
+  if (profile.status === 'DELETING') return errorResponse(409, MSG_PROFILE_DELETING);
+  if (profile.status !== 'COPYING') return errorResponse(409, MSG_PROFILE_READY);
+  if (!profile.copy_stalled) return errorResponse(409, MSG_COPY_IN_PROGRESS);
+  return null;
+}
+
 /** Like the `answer_count` of the requirement: whether an exam has an answer for it. */
 function hasAnswers(db: MockDb, requirementId: string): boolean {
   return db.answers.some((item) => item.requirement_id === requirementId);
@@ -607,6 +679,7 @@ async function withValidation(run: () => Promise<Response>): Promise<Response> {
     return await run();
   } catch (error) {
     if (error instanceof MockValidationError) return badRequest(error.message);
+    if (error instanceof MockNotFoundError) return errorResponse(404, error.message);
     if (error instanceof MockConflictError) return errorResponse(409, error.message);
     throw error;
   }
@@ -1665,6 +1738,46 @@ export function createHandlers({
       if (!claims) return unauthorized();
       if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
       return HttpResponse.json(listProfiles(db));
+    }),
+
+    // Like `create_profile` (#144): examiners only (the master too); 400 of the body or of the
+    // fields (the name trimmed, up to 60 characters; the source up to 64), then the source, the
+    // limit and the name (`planNewProfile`). 202 with the new profile, copying; its copy advances
+    // on each read of it, as the others.
+    http.post(url('/requirement-profiles'), ({ request }) => {
+      const claims = claimsFrom(request);
+      if (!claims) return unauthorized();
+      if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
+      return withValidation(async () => {
+        const payload = await readPayload(request);
+        const name = requiredStr(payload, 'name', 'Nome', MAX_PROFILE_NAME);
+        const sourceId = optionalStr(
+          payload,
+          'source_profile_id',
+          'Perfil de origem',
+          MAX_PROFILE_ID,
+        );
+        const created = planNewProfile(db, name, sourceId, claims.sub);
+        db.requirementProfiles.push(created);
+        return HttpResponse.json({ ...created }, { status: 202 });
+      });
+    }),
+
+    // Like `resume_copy` (#144): 404 of the profile, then `check_can_resume`; the resume writes
+    // the new sign of life, and the copy goes on (it advances on each read again). 202 with the
+    // profile.
+    http.post(url('/requirement-profiles/:id/copy'), ({ request, params }) => {
+      const claims = claimsFrom(request);
+      if (!claims) return unauthorized();
+      if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
+      const id = typeof params.id === 'string' ? params.id : '';
+      const profile = findProfile(db, id);
+      if (!profile) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
+      const refusal = resumeRefusal(profile);
+      if (refusal) return refusal;
+      profile.copy_stalled = false;
+      profile.copy_updated_at = utcNowIso();
+      return HttpResponse.json({ ...profile }, { status: 202 });
     }),
 
     // Like `get_profile`: 404 for an id that is not a profile. A copy going on advances one

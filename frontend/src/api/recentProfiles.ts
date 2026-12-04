@@ -1,0 +1,225 @@
+/**
+ * What the session did or saw of the requirement profiles a moment ago (#144), per `QueryClient`
+ * (a session's cache, as `readyProfiles`), dropped at the end of the session
+ * (`forgetRecentProfiles`).
+ *
+ * - **The profiles it created** (`POST /requirement-profiles`) and when. The API reads the
+ *   profiles with a consistent read, so a profile it answered 202 for is found at once
+ *   (`backend/README.md`, "Leitura consistente nas leituras por chave"). Still, for a few seconds
+ *   after the creation, a 404 of the new profile is taken as passing and the read goes again
+ *   (`CREATED_PROFILE_RETRIES` times, `CREATED_PROFILE_RETRY_MS` apart), and a list of profiles
+ *   without it keeps it (a list read before the 202 that lands after it), before the screen takes
+ *   it as gone. A real deletion of a profile that new cannot end that soon: the API takes a
+ *   deleted profile out of the list only after its items are gone and 20 s more.
+ * - **When the copy of a profile was seen ending** (`COPYING` → ready). The items of a profile
+ *   are read through an index that is only eventually consistent (`by_profile_belt`): the last
+ *   items copied may still be missing from a list read right after the end. A list of that
+ *   profile whose read started less than `COPY_END_SECOND_READ_MS` after the end is read once
+ *   more, that long after it landed (`useRequirements`); the start of each list read is kept
+ *   for that (by the query hash of the list).
+ * - **The copies it resumed** (`POST /requirement-profiles/{id}/copy`): when the 202 came, and
+ *   the profile in it. The resume writes a new sign of life, so the copy does not look stalled
+ *   again for 15 minutes (`backend/README.md`, "A cópia em segundo plano"). A read of the
+ *   profiles that started before that 202 (the list, reloaded when the window gets the focus
+ *   back, or the reread of the profile) and shows the copy stalled was read on the server before
+ *   the resume: it never takes the profile back to "Cópia parada" (`settleResumedCopy`).
+ *
+ * Every moment here (the records and the start of the reads compared with them) comes from one
+ * clock, `profileClock`: the monotonic `performance.now()`, never `Date.now()`. A change of the
+ * system clock moves `Date.now()` back or ahead: a read started before a resume would look later
+ * than it (and bring "Cópia parada" back), or a real stop would look older than the resume.
+ */
+import type { QueryClient } from '@tanstack/react-query';
+
+import { compareByName } from '../lib/text';
+import type { RequirementProfile } from './types';
+
+/** How long after its creation a 404 of a profile created by this session is taken as passing. */
+export const CREATED_PROFILE_GRACE_MS = 10_000;
+/** The wait before each new read of a profile just created that answered 404. */
+export const CREATED_PROFILE_RETRY_MS = 1000;
+/** New reads, at most, of a profile just created that keeps answering 404 (about 5 s). */
+export const CREATED_PROFILE_RETRIES = 5;
+/** The second read of the items of a profile, after the end of its copy (~2 s). */
+export const COPY_END_SECOND_READ_MS = 2000;
+
+/**
+ * The clock of every moment of this module, in ms: monotonic (a change of the system clock does
+ * not move it), counted from the page load. Only its moments are compared with one another, never
+ * with `Date.now()`. The tests that move it fake `performance` (`vi.useFakeTimers`).
+ */
+export function profileClock(): number {
+  return performance.now();
+}
+
+interface SessionLog {
+  /** id → when the session created it (`profileClock`). */
+  created: Map<string, number>;
+  /** id → when the session saw its copy end (`profileClock`). */
+  copyEnds: Map<string, number>;
+  /** Query hash of a requirements list → when its last read that worked started (`profileClock`). */
+  listReads: Map<string, number>;
+  /** id → the last resume of its copy: when the 202 came (`profileClock`) and the profile in it. */
+  resumes: Map<string, { at: number; profile: RequirementProfile }>;
+}
+
+const sessions = new WeakMap<QueryClient, SessionLog>();
+
+function logOf(queryClient: QueryClient): SessionLog {
+  let log = sessions.get(queryClient);
+  if (!log) {
+    log = { created: new Map(), copyEnds: new Map(), listReads: new Map(), resumes: new Map() };
+    sessions.set(queryClient, log);
+  }
+  return log;
+}
+
+/** The API answered 202 for this new profile (`POST /requirement-profiles`). */
+export function recordCreatedProfile(queryClient: QueryClient, id: string): void {
+  logOf(queryClient).created.set(id, profileClock());
+}
+
+/** Whether the session created this profile less than `CREATED_PROFILE_GRACE_MS` ago. */
+export function isRecentlyCreated(queryClient: QueryClient, id: string): boolean {
+  const at = sessions.get(queryClient)?.created.get(id);
+  return at !== undefined && profileClock() - at < CREATED_PROFILE_GRACE_MS;
+}
+
+/** The session saw the copy of this profile end (a read of it no longer `COPYING`). */
+export function recordCopyEnd(queryClient: QueryClient, id: string): void {
+  logOf(queryClient).copyEnds.set(id, profileClock());
+}
+
+/** When the session saw the copy of this profile end, if it did. */
+function copyEndedAt(queryClient: QueryClient, id: string): number | undefined {
+  return sessions.get(queryClient)?.copyEnds.get(id);
+}
+
+/**
+ * A read of a requirements list (`queryHash`) that started at `startedAt` (`profileClock`)
+ * worked.
+ */
+export function recordListRead(queryClient: QueryClient, queryHash: string, startedAt: number) {
+  logOf(queryClient).listReads.set(queryHash, startedAt);
+}
+
+/** When the last read of this requirements list that worked started, if one did. */
+function listReadStartedAt(queryClient: QueryClient, queryHash: string): number | undefined {
+  return sessions.get(queryClient)?.listReads.get(queryHash);
+}
+
+/**
+ * Whether a requirements list of this profile (`queryHash`) is to be read once more: its last
+ * read started less than `COPY_END_SECOND_READ_MS` after the session saw the copy end.
+ */
+export function needsSecondRead(
+  queryClient: QueryClient,
+  profileId: string,
+  queryHash: string,
+): boolean {
+  const endedAt = copyEndedAt(queryClient, profileId);
+  const startedAt = listReadStartedAt(queryClient, queryHash);
+  if (endedAt === undefined || startedAt === undefined) return false;
+  return startedAt < endedAt + COPY_END_SECOND_READ_MS;
+}
+
+/**
+ * The API answered 202 for the resume of this profile's copy (`POST
+ * /requirement-profiles/{id}/copy`), with `profile` copying again.
+ */
+export function recordResumedCopy(queryClient: QueryClient, profile: RequirementProfile): void {
+  logOf(queryClient).resumes.set(profile.id, { at: profileClock(), profile });
+}
+
+/**
+ * A profile read (`read`, from a request that started at `startedAt`, by `profileClock`), as it
+ * may go to the cache after this session resumed its copy. A read that started before the 202
+ * of the last resume (or at the same moment) and shows the copy stalled was read on the
+ * server before the resume, which wrote a new sign of life: the profile stays as the cache has
+ * it (`cached`, the list of profiles as it is when the read lands) or, when the cache no longer
+ * has it, as the 202 brought it. Any other read goes in as read: one that started after the 202,
+ * or one that shows the copy going on, ended or the profile being deleted.
+ */
+export function settleResumedCopy(
+  queryClient: QueryClient,
+  read: RequirementProfile,
+  cached: readonly RequirementProfile[] | undefined,
+  startedAt: number,
+): RequirementProfile {
+  if (read.status !== 'COPYING' || !read.copy_stalled) return read;
+  const resume = sessions.get(queryClient)?.resumes.get(read.id);
+  if (resume === undefined || startedAt > resume.at) return read;
+  return cached?.find((item) => item.id === read.id) ?? resume.profile;
+}
+
+/** Drops what the session did and saw of the profiles (end of session). */
+export function forgetRecentProfiles(queryClient: QueryClient): void {
+  sessions.delete(queryClient);
+}
+
+/**
+ * Order of the API (`sorted_profiles`): the main profile first, then `name_sort_key` (the name
+ * without case and accents, the name as written, the id, by code point; `compareByName`).
+ */
+function compareProfiles(a: RequirementProfile, b: RequirementProfile): number {
+  if (a.is_main !== b.is_main) return a.is_main ? -1 : 1;
+  return compareByName(a, b);
+}
+
+/**
+ * The list with `profile` in it: in its place when the list has it, else where the API would put
+ * it (the main profile first, then by name). The order of the rest is kept as it came.
+ */
+export function withProfile(
+  list: readonly RequirementProfile[],
+  profile: RequirementProfile,
+): RequirementProfile[] {
+  if (list.some((item) => item.id === profile.id)) {
+    return list.map((item) => (item.id === profile.id ? profile : item));
+  }
+  const index = list.findIndex((item) => compareProfiles(profile, item) < 0);
+  if (index === -1) return [...list, profile];
+  return [...list.slice(0, index), profile, ...list.slice(index)];
+}
+
+/**
+ * A list of profiles read from the API, with the profiles this session created a moment ago that
+ * it lacks, as the cache has them (`cached`): such a list was read before the creation and
+ * landed after it. A profile the cache no longer has stays out.
+ */
+export function keepRecentlyCreated(
+  queryClient: QueryClient,
+  read: readonly RequirementProfile[],
+  cached: readonly RequirementProfile[] | undefined,
+): RequirementProfile[] {
+  let list = [...read];
+  for (const profile of cached ?? []) {
+    if (!isRecentlyCreated(queryClient, profile.id)) continue;
+    if (list.some((item) => item.id === profile.id)) continue;
+    list = withProfile(list, profile);
+  }
+  return list;
+}
+
+/**
+ * Resolves `true` after `ms`, or `false` at once when `signal` aborts (the read was cancelled:
+ * the screen left, or another read took its place), so nothing is read afterwards. The tests
+ * replace it (`tests/setup.ts`), as the waits of the marks.
+ */
+export function waitBeforeProfileRead(ms: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(false);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}

@@ -13,7 +13,23 @@ import { useState } from 'react';
 
 import { ApiError, NETWORK_ERROR_STATUS, type ApiClient } from './client';
 import { useApi } from './context';
-import { settleProfileRead, settleProfileReads } from './readyProfiles';
+import { settleProfileRead } from './readyProfiles';
+import {
+  COPY_END_SECOND_READ_MS,
+  CREATED_PROFILE_RETRIES,
+  CREATED_PROFILE_RETRY_MS,
+  isRecentlyCreated,
+  keepRecentlyCreated,
+  needsSecondRead,
+  profileClock,
+  recordCopyEnd,
+  recordCreatedProfile,
+  recordListRead,
+  recordResumedCopy,
+  settleResumedCopy,
+  waitBeforeProfileRead,
+  withProfile,
+} from './recentProfiles';
 import { compareEvents, overlayRecentEventWrites, recordEventWrite } from './recentEventWrites';
 import {
   compareRequirements,
@@ -49,6 +65,7 @@ import type {
   RequirementFilters,
   RequirementInput,
   RequirementProfile,
+  RequirementProfileCreateInput,
   StudentFilters,
   StudentHistoryEntry,
   StudentInput,
@@ -335,6 +352,33 @@ export function listRequirementProfiles(api: ApiClient): Promise<RequirementProf
 /** `GET /requirement-profiles/{id}`; 404 "Perfil de requisitos não encontrado". */
 export function getRequirementProfile(api: ApiClient, id: string): Promise<RequirementProfile> {
   return api.get<RequirementProfile>(`/requirement-profiles/${encodeURIComponent(id)}`);
+}
+
+/**
+ * `POST /requirement-profiles` (examiners, § 6.5, #144): 202 with the new profile `COPYING` (its
+ * items are copied in the background). 400 of the fields, 404 or 409 of the source, 409 of the
+ * limit of 3 profiles and of a name already used.
+ */
+export function createRequirementProfile(
+  api: ApiClient,
+  input: RequirementProfileCreateInput,
+): Promise<RequirementProfile> {
+  return api.post<RequirementProfile>('/requirement-profiles', input);
+}
+
+/**
+ * `POST /requirement-profiles/{id}/copy`, no body (examiners, #144): resumes a stalled copy, 202
+ * with the profile and its new sign of life. 404 of the profile; 409 when it is being deleted,
+ * when its copy already ended or still shows signs of life; 503 when the copy could not start.
+ */
+export function resumeRequirementProfileCopy(
+  api: ApiClient,
+  id: string,
+): Promise<RequirementProfile> {
+  return api.post<RequirementProfile>(
+    `/requirement-profiles/${encodeURIComponent(id)}/copy`,
+    undefined,
+  );
 }
 
 function requirementPath(id: string): string {
@@ -1317,15 +1361,33 @@ function cachedProfiles(queryClient: QueryClient): RequirementProfile[] | undefi
 }
 
 /**
+ * A profile read (the list or the reread of one profile, from a request that started at
+ * `startedAt`, by `profileClock`), as it goes to the cache (`cached`, the list as it is when the
+ * read lands): a late answer never takes a profile seen ready back to `COPYING`
+ * (`readyProfiles`), nor a copy this session resumed back to stalled (`recentProfiles`).
+ */
+function settleProfile(
+  queryClient: QueryClient,
+  read: RequirementProfile,
+  cached: readonly RequirementProfile[] | undefined,
+  startedAt: number,
+): RequirementProfile {
+  const settled = settleProfileRead(queryClient, read, cached);
+  return settleResumedCopy(queryClient, settled, cached, startedAt);
+}
+
+/**
  * Profiles read again (the list or one of them), compared with the cached list they are about to
  * replace: the lists of a profile whose copy was going on and no longer is reload, now complete
- * (a profile in copy lists only what was already copied).
+ * (a profile in copy lists only what was already copied). The end is recorded: a list read right
+ * after it is read once more a moment later (`useRequirements`, `recentProfiles`).
  */
 function reloadEndedCopies(queryClient: QueryClient, read: readonly RequirementProfile[]): void {
   const cached = cachedProfiles(queryClient);
   for (const profile of read) {
     const before = cached?.find((item) => item.id === profile.id);
     if (before?.status !== 'COPYING' || profile.status === 'COPYING') continue;
+    recordCopyEnd(queryClient, profile.id);
     void queryClient.invalidateQueries({
       predicate: (query) => isProfileRequirementsKey(query.queryKey, profile.id),
     });
@@ -1343,6 +1405,37 @@ function forgetRequirementProfile(queryClient: QueryClient, id: string): void {
     list?.filter((profile) => profile.id !== id),
   );
   void queryClient.invalidateQueries({ queryKey: queryKeys.requirementProfiles, exact: true });
+}
+
+/**
+ * A read about one profile (its items, its reread): its result, or its error once it is final.
+ * A 404 of the profile leaves it out of the cached profiles (`forgetRequirementProfile`), except
+ * for a profile this session created a moment ago: that 404 is taken as passing, and the read
+ * goes again after a short wait, a few times (`recentProfiles`), before the profile counts as
+ * gone. A read cancelled during the wait (the screen left) forgets nothing.
+ *
+ * `signal` is read only for a wait: TanStack cancels a query whose function took its signal when
+ * the screen leaves, and the reads of the profiles keep their behavior otherwise.
+ */
+async function readProfileOrForget<T>(
+  queryClient: QueryClient,
+  profileId: string,
+  signal: () => AbortSignal,
+  read: () => Promise<T>,
+): Promise<T> {
+  for (let tries = 0; ; tries += 1) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!isProfileNotFound(error)) throw error;
+      if (tries < CREATED_PROFILE_RETRIES && isRecentlyCreated(queryClient, profileId)) {
+        if (await waitBeforeProfileRead(CREATED_PROFILE_RETRY_MS, signal())) continue;
+        throw error;
+      }
+      forgetRequirementProfile(queryClient, profileId);
+      throw error;
+    }
+  }
 }
 
 /**
@@ -1369,7 +1462,9 @@ function reloadProfilesOnRefusal(
 /**
  * `GET /requirement-profiles` (§ 6.5, #144), in the order of the API: the main profile first,
  * then by name. A profile whose copy ended since the cached list reloads its items. A late list
- * never takes a profile seen ready back to `COPYING` (`readyProfiles`).
+ * never takes a profile seen ready back to `COPYING` (`readyProfiles`), nor a copy the session
+ * resumed after the list started back to stalled, nor takes out a profile the session created a
+ * moment ago (`recentProfiles`).
  */
 export function useRequirementProfiles() {
   const api = useApi();
@@ -1377,8 +1472,14 @@ export function useRequirementProfiles() {
   return useQuery({
     queryKey: queryKeys.requirementProfiles,
     queryFn: async () => {
+      const startedAt = profileClock();
       const listed = await listRequirementProfiles(api);
-      const read = settleProfileReads(queryClient, listed, cachedProfiles(queryClient));
+      const cached = cachedProfiles(queryClient);
+      const read = keepRecentlyCreated(
+        queryClient,
+        listed.map((profile) => settleProfile(queryClient, profile, cached, startedAt)),
+        cached,
+      );
       reloadEndedCopies(queryClient, read);
       return read;
     },
@@ -1390,27 +1491,30 @@ export function useRequirementProfiles() {
  * #144), from one interval after the list that showed it; never while the tab is hidden, and
  * no more once the screen goes or shows another profile. Each answer takes the profile's place
  * in the cached list, where the screen reads it; the end of the copy reloads its items, and a
- * 404 takes it out of the list. A late answer never takes a profile seen ready (by the list,
- * meanwhile) back to `COPYING` (`readyProfiles`).
+ * 404 takes it out of the list (a profile just created by the session is read again first,
+ * `readProfileOrForget`). A late answer never takes a profile seen ready (by the list,
+ * meanwhile) back to `COPYING` (`readyProfiles`), nor a copy the session resumed after the
+ * reread started back to stalled (`recentProfiles`).
  */
 export function useRequirementProfileReread(id: string, enabled: boolean) {
   const api = useApi();
   const queryClient = useQueryClient();
   return useQuery({
     queryKey: queryKeys.requirementProfile(id),
-    queryFn: async () => {
-      try {
-        const answer = await getRequirementProfile(api, id);
-        const read = settleProfileRead(queryClient, answer, cachedProfiles(queryClient));
-        reloadEndedCopies(queryClient, [read]);
-        queryClient.setQueryData<RequirementProfile[]>(queryKeys.requirementProfiles, (list) =>
-          list?.map((profile) => (profile.id === id ? read : profile)),
-        );
-        return read;
-      } catch (error) {
-        if (isProfileNotFound(error)) forgetRequirementProfile(queryClient, id);
-        throw error;
-      }
+    queryFn: async (context) => {
+      const startedAt = profileClock();
+      const answer = await readProfileOrForget(
+        queryClient,
+        id,
+        () => context.signal,
+        () => getRequirementProfile(api, id),
+      );
+      const read = settleProfile(queryClient, answer, cachedProfiles(queryClient), startedAt);
+      reloadEndedCopies(queryClient, [read]);
+      queryClient.setQueryData<RequirementProfile[]>(queryKeys.requirementProfiles, (list) =>
+        list?.map((profile) => (profile.id === id ? read : profile)),
+      );
+      return read;
     },
     enabled,
     refetchInterval: enabled ? PROFILE_REREAD_MS : false,
@@ -1420,6 +1524,72 @@ export function useRequirementProfileReread(id: string, enabled: boolean) {
     initialDataUpdatedAt: () =>
       queryClient.getQueryState(queryKeys.requirementProfiles)?.dataUpdatedAt,
     staleTime: PROFILE_REREAD_MS,
+  });
+}
+
+/**
+ * `POST /requirement-profiles` (§ 6.5, #144). On the 202 the new profile, copying, goes into the
+ * cached profiles at once, where the API lists it, and the session records it (`recentProfiles`):
+ * a list of profiles on its way, read before the creation, is cancelled (it lacks the new one).
+ * A 404 or a 409 says the profiles are not what the screen has (the source, the names, the
+ * limit): they reload.
+ */
+export function useCreateRequirementProfile() {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: RequirementProfileCreateInput) => createRequirementProfile(api, input),
+    onSuccess: async (created) => {
+      recordCreatedProfile(queryClient, created.id);
+      await queryClient.cancelQueries({ queryKey: queryKeys.requirementProfiles, exact: true });
+      queryClient.setQueryData<RequirementProfile[]>(queryKeys.requirementProfiles, (list) =>
+        list ? withProfile(list, created) : list,
+      );
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 409)) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.requirementProfiles,
+          exact: true,
+        });
+      }
+    },
+  });
+}
+
+/**
+ * `POST /requirement-profiles/{id}/copy` (§ 6.5, #144): resumes a stalled copy. On the 202 the
+ * profile, copying again, takes its place in the cached profiles, and its reread comes one
+ * interval later (`useRequirementProfileReread`). The session records the resume: a read of the
+ * profiles on its way, read on the server before it (the list reloaded when the window got the
+ * focus back, a reread), lands without taking the profile back to "Cópia parada"
+ * (`recentProfiles`). A 404 takes it out (gone); a 409 says it is no
+ * longer stalled (its copy ended, someone resumed it, it is being deleted): the profiles reload.
+ * A 503 changes nothing: it is still stalled, and may be resumed again.
+ */
+export function useResumeRequirementProfileCopy() {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => resumeRequirementProfileCopy(api, id),
+    onSuccess: (resumed) => {
+      recordResumedCopy(queryClient, resumed);
+      const read = settleProfileRead(queryClient, resumed, cachedProfiles(queryClient));
+      queryClient.setQueryData<RequirementProfile[]>(queryKeys.requirementProfiles, (list) =>
+        list?.map((profile) => (profile.id === read.id ? read : profile)),
+      );
+      queryClient.setQueryData<RequirementProfile>(queryKeys.requirementProfile(read.id), read);
+    },
+    onError: (error, id) => {
+      if (isProfileNotFound(error)) {
+        forgetRequirementProfile(queryClient, id);
+      } else if (error instanceof ApiError && error.status === 409) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.requirementProfiles,
+          exact: true,
+        });
+      }
+    },
   });
 }
 
@@ -1438,23 +1608,35 @@ function listFilters(filters: RequirementFilters): RequirementFilters {
  * (the screen needs the belts to know its default belt). The answer goes through the recent
  * writes before reaching the cache: a late read of the `by_belt` GSI never undoes a write
  * the API has confirmed (see `recentRequirementWrites`). A 404 of the profile takes it out of
- * the cached profiles (#144).
+ * the cached profiles (#144), after a few new tries for a profile the session just created
+ * (`readProfileOrForget`).
+ *
+ * A list whose read started less than `COPY_END_SECOND_READ_MS` after the session saw the copy
+ * of its profile end is read once more, that long after it landed (only while the screen shows
+ * it): the index of the items is eventually consistent, and the last items copied may have been
+ * missing from it (#144). The read that follows starts later than that, so it is the only one.
  */
 export function useRequirements(requested: RequirementFilters, enabled = true) {
   const api = useApi();
   const queryClient = useQueryClient();
   const filters = listFilters(requested);
+  const profileId = profileIdOf(filters);
   return useQuery({
     queryKey: queryKeys.requirements(filters),
-    queryFn: async () => {
-      try {
-        return overlayRecentWrites(queryClient, filters, await listRequirements(api, filters));
-      } catch (error) {
-        if (isProfileNotFound(error)) forgetRequirementProfile(queryClient, profileIdOf(filters));
-        throw error;
-      }
+    queryFn: async (context) => {
+      const startedAt = profileClock();
+      const read = await readProfileOrForget(
+        queryClient,
+        profileId,
+        () => context.signal,
+        () => listRequirements(api, filters),
+      );
+      recordListRead(queryClient, hashKey(context.queryKey), startedAt);
+      return overlayRecentWrites(queryClient, filters, read);
     },
     enabled,
+    refetchInterval: (query) =>
+      needsSecondRead(queryClient, profileId, query.queryHash) ? COPY_END_SECOND_READ_MS : false,
   });
 }
 
