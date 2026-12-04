@@ -190,12 +190,13 @@ function emulateFocusFixup(): () => void {
 }
 
 /**
- * The clock of the reread (`setInterval`) and `Date`, moved only by `passTime`. jsdom runs the
- * animation frames on `setInterval`, and Mantine opens and closes its dialogs in a frame: while
- * the clock is held, the frames run on `setTimeout` (not held), so the dialogs work as usual.
+ * The clock of the reread (`setInterval`), `Date` and `performance` (the clock of what the session
+ * did a moment ago, `profileClock`), moved only by `passTime`. jsdom runs the animation frames on
+ * `setInterval`, and Mantine opens and closes its dialogs in a frame: while the clock is held, the
+ * frames run on `setTimeout` (not held), so the dialogs work as usual.
  */
 function holdClock() {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date', 'performance'] });
   const request = Object.getOwnPropertyDescriptor(window, 'requestAnimationFrame');
   const cancel = Object.getOwnPropertyDescriptor(window, 'cancelAnimationFrame');
   Object.defineProperty(window, 'requestAnimationFrame', {

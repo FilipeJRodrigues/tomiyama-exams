@@ -23,6 +23,11 @@
  *   profiles that started before that 202 (the list, reloaded when the window gets the focus
  *   back, or the reread of the profile) and shows the copy stalled was read on the server before
  *   the resume: it never takes the profile back to "Cópia parada" (`settleResumedCopy`).
+ *
+ * Every moment here (the records and the start of the reads compared with them) comes from one
+ * clock, `profileClock`: the monotonic `performance.now()`, never `Date.now()`. A change of the
+ * system clock moves `Date.now()` back or ahead: a read started before a resume would look later
+ * than it (and bring "Cópia parada" back), or a real stop would look older than the resume.
  */
 import type { QueryClient } from '@tanstack/react-query';
 
@@ -38,14 +43,23 @@ export const CREATED_PROFILE_RETRIES = 5;
 /** The second read of the items of a profile, after the end of its copy (~2 s). */
 export const COPY_END_SECOND_READ_MS = 2000;
 
+/**
+ * The clock of every moment of this module, in ms: monotonic (a change of the system clock does
+ * not move it), counted from the page load. Only its moments are compared with one another, never
+ * with `Date.now()`. The tests that move it fake `performance` (`vi.useFakeTimers`).
+ */
+export function profileClock(): number {
+  return performance.now();
+}
+
 interface SessionLog {
-  /** id → when the session created it (`Date.now()`). */
+  /** id → when the session created it (`profileClock`). */
   created: Map<string, number>;
-  /** id → when the session saw its copy end (`Date.now()`). */
+  /** id → when the session saw its copy end (`profileClock`). */
   copyEnds: Map<string, number>;
-  /** Query hash of a requirements list → when its last read that worked started. */
+  /** Query hash of a requirements list → when its last read that worked started (`profileClock`). */
   listReads: Map<string, number>;
-  /** id → the last resume of its copy: when the 202 came (`Date.now()`) and the profile in it. */
+  /** id → the last resume of its copy: when the 202 came (`profileClock`) and the profile in it. */
   resumes: Map<string, { at: number; profile: RequirementProfile }>;
 }
 
@@ -62,18 +76,18 @@ function logOf(queryClient: QueryClient): SessionLog {
 
 /** The API answered 202 for this new profile (`POST /requirement-profiles`). */
 export function recordCreatedProfile(queryClient: QueryClient, id: string): void {
-  logOf(queryClient).created.set(id, Date.now());
+  logOf(queryClient).created.set(id, profileClock());
 }
 
 /** Whether the session created this profile less than `CREATED_PROFILE_GRACE_MS` ago. */
 export function isRecentlyCreated(queryClient: QueryClient, id: string): boolean {
   const at = sessions.get(queryClient)?.created.get(id);
-  return at !== undefined && Date.now() - at < CREATED_PROFILE_GRACE_MS;
+  return at !== undefined && profileClock() - at < CREATED_PROFILE_GRACE_MS;
 }
 
 /** The session saw the copy of this profile end (a read of it no longer `COPYING`). */
 export function recordCopyEnd(queryClient: QueryClient, id: string): void {
-  logOf(queryClient).copyEnds.set(id, Date.now());
+  logOf(queryClient).copyEnds.set(id, profileClock());
 }
 
 /** When the session saw the copy of this profile end, if it did. */
@@ -81,7 +95,10 @@ function copyEndedAt(queryClient: QueryClient, id: string): number | undefined {
   return sessions.get(queryClient)?.copyEnds.get(id);
 }
 
-/** A read of a requirements list (`queryHash`) that started at `startedAt` worked. */
+/**
+ * A read of a requirements list (`queryHash`) that started at `startedAt` (`profileClock`)
+ * worked.
+ */
 export function recordListRead(queryClient: QueryClient, queryHash: string, startedAt: number) {
   logOf(queryClient).listReads.set(queryHash, startedAt);
 }
@@ -111,13 +128,13 @@ export function needsSecondRead(
  * /requirement-profiles/{id}/copy`), with `profile` copying again.
  */
 export function recordResumedCopy(queryClient: QueryClient, profile: RequirementProfile): void {
-  logOf(queryClient).resumes.set(profile.id, { at: Date.now(), profile });
+  logOf(queryClient).resumes.set(profile.id, { at: profileClock(), profile });
 }
 
 /**
- * A profile read (`read`, from a request that started at `startedAt`, by `Date.now()`), as it
+ * A profile read (`read`, from a request that started at `startedAt`, by `profileClock`), as it
  * may go to the cache after this session resumed its copy. A read that started before the 202
- * of the last resume (or in the same millisecond) and shows the copy stalled was read on the
+ * of the last resume (or at the same moment) and shows the copy stalled was read on the
  * server before the resume, which wrote a new sign of life: the profile stays as the cache has
  * it (`cached`, the list of profiles as it is when the read lands) or, when the cache no longer
  * has it, as the 202 brought it. Any other read goes in as read: one that started after the 202,

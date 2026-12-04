@@ -17,6 +17,7 @@ import {
   isRecentlyCreated,
   keepRecentlyCreated,
   needsSecondRead,
+  profileClock,
   recordCopyEnd,
   recordCreatedProfile,
   recordListRead,
@@ -35,6 +36,15 @@ type RecentProfiles = typeof import('../../../src/api/recentProfiles');
 const { waitBeforeProfileRead } = await vi.importActual<RecentProfiles>(
   '../../../src/api/recentProfiles',
 );
+
+/**
+ * The clock of the records is `performance` (monotonic); `Date` is faked too, so a test can
+ * move the system clock alone (`vi.setSystemTime`) and see that the records do not follow it.
+ */
+const PROFILE_FAKE_CLOCK = {
+  toFake: ['Date', 'performance'],
+  now: new Date(2026, 11, 3, 10),
+} satisfies Parameters<typeof vi.useFakeTimers>[0];
 
 function profile(id: string, name: string): RequirementProfile {
   return { ...SUMMER, id, name };
@@ -55,7 +65,7 @@ describe('recent requirement profiles (#144)', () => {
   });
 
   it('a profile created by the session is recent for 10 s, only in that session', () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 3, 10) });
+    vi.useFakeTimers(PROFILE_FAKE_CLOCK);
     const session = new QueryClient();
     const other = new QueryClient();
     recordCreatedProfile(session, 'novo');
@@ -105,7 +115,7 @@ describe('recent requirement profiles (#144)', () => {
   });
 
   it('a list without a profile created a moment ago keeps it, as the cache has it; not after 10 s', () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 3, 10) });
+    vi.useFakeTimers(PROFILE_FAKE_CLOCK);
     const session = new QueryClient();
     const created = profile('novo', 'Novo');
     recordCreatedProfile(session, created.id);
@@ -124,9 +134,9 @@ describe('recent requirement profiles (#144)', () => {
   });
 
   it('a list read that started less than 2 s after the end of the copy is read once more', () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 3, 10) });
+    vi.useFakeTimers(PROFILE_FAKE_CLOCK);
     const session = new QueryClient();
-    const start = Date.now();
+    const start = profileClock();
     recordListRead(session, 'lista', start);
     // No end seen yet: nothing to read again.
     expect(needsSecondRead(session, SUMMER.id, 'lista')).toBe(false);
@@ -156,9 +166,9 @@ describe('recent requirement profiles (#144)', () => {
     };
 
     it('rn017 a read that started before the 202 (or in the same millisecond) does not show it stalled again', () => {
-      vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 3, 10) });
+      vi.useFakeTimers(PROFILE_FAKE_CLOCK);
       const session = new QueryClient();
-      const before = Date.now();
+      const before = profileClock();
       vi.advanceTimersByTime(1);
       recordResumedCopy(session, resumed);
       const progressed = { ...resumed, copied_items: 16 };
@@ -166,7 +176,7 @@ describe('recent requirement profiles (#144)', () => {
       expect(settleResumedCopy(session, stalled, [MAIN_PROFILE, progressed], before)).toBe(
         progressed,
       );
-      expect(settleResumedCopy(session, stalled, [MAIN_PROFILE, resumed], Date.now())).toBe(
+      expect(settleResumedCopy(session, stalled, [MAIN_PROFILE, resumed], profileClock())).toBe(
         resumed,
       );
       // The cache no longer has it (or has no list): as the 202 brought it.
@@ -175,18 +185,18 @@ describe('recent requirement profiles (#144)', () => {
     });
 
     it('rn017 a read that started after the 202 goes in as read, stalled too (15 min later)', () => {
-      vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 3, 10) });
+      vi.useFakeTimers(PROFILE_FAKE_CLOCK);
       const session = new QueryClient();
       recordResumedCopy(session, resumed);
       vi.advanceTimersByTime(1);
-      expect(settleResumedCopy(session, stalled, [MAIN_PROFILE, resumed], Date.now())).toBe(
+      expect(settleResumedCopy(session, stalled, [MAIN_PROFILE, resumed], profileClock())).toBe(
         stalled,
       );
     });
 
     it('rn017 a read that does not show the copy stalled goes in as read', () => {
       const session = new QueryClient();
-      const before = Date.now();
+      const before = profileClock();
       recordResumedCopy(session, resumed);
       const cached = [MAIN_PROFILE, resumed];
       const older = { ...stalled, copy_stalled: false };
@@ -200,7 +210,7 @@ describe('recent requirement profiles (#144)', () => {
     it('only for the profile resumed, and only in that session', () => {
       const session = new QueryClient();
       const other = new QueryClient();
-      const before = Date.now();
+      const before = profileClock();
       recordResumedCopy(session, resumed);
       const otherStalled = { ...stalled, id: 'outro' };
       expect(settleResumedCopy(session, otherStalled, [MAIN_PROFILE, resumed], before)).toBe(
@@ -210,11 +220,66 @@ describe('recent requirement profiles (#144)', () => {
     });
   });
 
+  describe('the clock of the records: monotonic, not the system clock', () => {
+    const stalled: RequirementProfile = { ...SUMMER, status: 'COPYING', copy_stalled: true };
+    const resumed: RequirementProfile = { ...stalled, copy_stalled: false };
+    const HOUR_MS = 3_600_000;
+
+    it('profileClock is performance.now(): a change of the system clock does not move it', () => {
+      vi.useFakeTimers(PROFILE_FAKE_CLOCK);
+      const at = profileClock();
+      expect(at).toBe(performance.now());
+      vi.setSystemTime(Date.now() + HOUR_MS);
+      expect(profileClock()).toBe(at);
+      vi.setSystemTime(Date.now() - 2 * HOUR_MS);
+      expect(profileClock()).toBe(at);
+      vi.advanceTimersByTime(5);
+      expect(profileClock()).toBe(at + 5);
+    });
+
+    it('a profile created a moment ago stays recent when the system clock jumps ahead, and goes after 10 s when it goes back', () => {
+      vi.useFakeTimers(PROFILE_FAKE_CLOCK);
+      const session = new QueryClient();
+      recordCreatedProfile(session, 'novo');
+      vi.setSystemTime(Date.now() + HOUR_MS);
+      expect(isRecentlyCreated(session, 'novo')).toBe(true);
+      vi.setSystemTime(Date.now() - 2 * HOUR_MS);
+      vi.advanceTimersByTime(CREATED_PROFILE_GRACE_MS);
+      expect(isRecentlyCreated(session, 'novo')).toBe(false);
+    });
+
+    it('a list read right after the end of the copy is read once more though the system clock jumped ahead', () => {
+      vi.useFakeTimers(PROFILE_FAKE_CLOCK);
+      const session = new QueryClient();
+      recordCopyEnd(session, SUMMER.id);
+      vi.setSystemTime(Date.now() + HOUR_MS);
+      recordListRead(session, 'lista', profileClock());
+      expect(needsSecondRead(session, SUMMER.id, 'lista')).toBe(true);
+      vi.advanceTimersByTime(COPY_END_SECOND_READ_MS);
+      recordListRead(session, 'lista', profileClock());
+      expect(needsSecondRead(session, SUMMER.id, 'lista')).toBe(false);
+    });
+
+    it('rn017 the system clock set back after a resume: a read started after the 202 still shows a real stop, one started before still does not', () => {
+      vi.useFakeTimers(PROFILE_FAKE_CLOCK);
+      const session = new QueryClient();
+      const before = profileClock();
+      vi.advanceTimersByTime(1);
+      recordResumedCopy(session, resumed);
+      vi.setSystemTime(Date.now() - HOUR_MS);
+      vi.advanceTimersByTime(1);
+      const after = profileClock();
+      expect(settleResumedCopy(session, stalled, [MAIN_PROFILE, resumed], after)).toBe(stalled);
+      vi.setSystemTime(Date.now() + 2 * HOUR_MS);
+      expect(settleResumedCopy(session, stalled, [MAIN_PROFILE, resumed], before)).toBe(resumed);
+    });
+  });
+
   it('the end of the session forgets it all', () => {
     const session = new QueryClient();
     recordCreatedProfile(session, 'novo');
     recordCopyEnd(session, SUMMER.id);
-    recordListRead(session, 'lista', Date.now());
+    recordListRead(session, 'lista', profileClock());
     recordResumedCopy(session, { ...SUMMER, copy_stalled: false });
     forgetRecentProfiles(session);
     expect(isRecentlyCreated(session, 'novo')).toBe(false);

@@ -21,6 +21,7 @@ import {
   isRecentlyCreated,
   keepRecentlyCreated,
   needsSecondRead,
+  profileClock,
   recordCopyEnd,
   recordCreatedProfile,
   recordListRead,
@@ -1361,9 +1362,9 @@ function cachedProfiles(queryClient: QueryClient): RequirementProfile[] | undefi
 
 /**
  * A profile read (the list or the reread of one profile, from a request that started at
- * `startedAt`), as it goes to the cache (`cached`, the list as it is when the read lands): a
- * late answer never takes a profile seen ready back to `COPYING` (`readyProfiles`), nor a copy
- * this session resumed back to stalled (`recentProfiles`).
+ * `startedAt`, by `profileClock`), as it goes to the cache (`cached`, the list as it is when the
+ * read lands): a late answer never takes a profile seen ready back to `COPYING`
+ * (`readyProfiles`), nor a copy this session resumed back to stalled (`recentProfiles`).
  */
 function settleProfile(
   queryClient: QueryClient,
@@ -1471,7 +1472,7 @@ export function useRequirementProfiles() {
   return useQuery({
     queryKey: queryKeys.requirementProfiles,
     queryFn: async () => {
-      const startedAt = Date.now();
+      const startedAt = profileClock();
       const listed = await listRequirementProfiles(api);
       const cached = cachedProfiles(queryClient);
       const read = keepRecentlyCreated(
@@ -1501,7 +1502,7 @@ export function useRequirementProfileReread(id: string, enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.requirementProfile(id),
     queryFn: async (context) => {
-      const startedAt = Date.now();
+      const startedAt = profileClock();
       const answer = await readProfileOrForget(
         queryClient,
         id,
@@ -1623,7 +1624,7 @@ export function useRequirements(requested: RequirementFilters, enabled = true) {
   return useQuery({
     queryKey: queryKeys.requirements(filters),
     queryFn: async (context) => {
-      const startedAt = Date.now();
+      const startedAt = profileClock();
       const read = await readProfileOrForget(
         queryClient,
         profileId,

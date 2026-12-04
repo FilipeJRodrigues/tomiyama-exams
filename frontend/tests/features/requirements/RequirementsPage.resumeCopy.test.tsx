@@ -157,9 +157,13 @@ function emulateFocusFixup(): () => void {
   };
 }
 
-/** The clock of the reread and of the second read (`setInterval`) and `Date`, by `passTime`. */
+/**
+ * The clock of the reread and of the second read (`setInterval`), `Date` and `performance` (the
+ * clock of the end of a copy, of the start of a read and of a resume, `profileClock`), by
+ * `passTime`.
+ */
 function holdClock() {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date', 'performance'] });
 }
 
 function passTime(ms: number) {

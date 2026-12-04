@@ -58,7 +58,7 @@ import { MAIN_PROFILE, MAIN_PROFILE_ID } from '../api/types';
 import { decodeMockToken, type MockClaims } from '../auth/mockToken';
 import { EXAMINER_GROUP, isMasterFromGroups } from '../auth/types';
 import { ageInYears, formatDate, parseIsoDate, todayIso } from '../lib/dates';
-import { compareByName, foldText } from '../lib/text';
+import { compareByName, foldName, foldText } from '../lib/text';
 import {
   MOCK_COPY_STEP,
   createMockDb,
@@ -573,8 +573,10 @@ function advanceCopy(db: MockDb, profile: RequirementProfile): void {
  * Like `plan_new_profile` (#144): the source (absent or blank: the main one) exists (404), is not
  * being deleted (409) and has finished its copy (409); then the limit of 3 profiles, every stored
  * one counting whatever its status (409; it wins over a taken name); then the name, unique
- * without case and accents, "Principal" included (409). The new profile is `COPYING` from its
- * source, its copy just started (no progress yet).
+ * without case and accents as `check_name_available` folds it (`foldName`, the `fold_name` of
+ * the API: "Straße" and "Strasse" are the same name, "⭐️" and "⭐" are not), "Principal"
+ * included (409). The new profile is `COPYING` from its source, its copy just started (no
+ * progress yet).
  */
 function planNewProfile(
   db: MockDb,
@@ -589,8 +591,8 @@ function planNewProfile(
   if (1 + db.requirementProfiles.length >= MAX_PROFILES) {
     throw new MockConflictError(MSG_PROFILE_LIMIT);
   }
-  const folded = foldText(name);
-  if ([MAIN_PROFILE, ...db.requirementProfiles].some((item) => foldText(item.name) === folded)) {
+  const folded = foldName(name);
+  if ([MAIN_PROFILE, ...db.requirementProfiles].some((item) => foldName(item.name) === folded)) {
     throw new MockConflictError(MSG_PROFILE_NAME_TAKEN);
   }
   const now = utcNowIso();

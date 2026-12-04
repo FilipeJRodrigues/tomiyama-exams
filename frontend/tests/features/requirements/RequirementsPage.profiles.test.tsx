@@ -87,13 +87,14 @@ function windowRefocus() {
 }
 
 /**
- * The clock of the reread, moved only by `passTime`: the intervals and `Date`, which tells how old
- * the profile on the screen is (shown again after more than 5 s, it is read again at once). The
- * rest of the time (the answers, the transitions) stays real, so a slow machine never makes a
- * reread come before the test says so.
+ * The clock of the reread, moved only by `passTime`: the intervals, `Date`, which tells how old
+ * the profile on the screen is (shown again after more than 5 s, it is read again at once), and
+ * `performance`, the clock of what the session did a moment ago (`profileClock`). The rest of the
+ * time (the answers, the transitions) stays real, so a slow machine never makes a reread come
+ * before the test says so.
  */
 function holdClock() {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date', 'performance'] });
 }
 
 /** The held clock moves (`holdClock`). */
