@@ -5,6 +5,8 @@
  * exists, that a full belt needs an explicit order, that an item with answers keeps its belt
  * and kind) and its message is the one that counts (shown in the dialog).
  */
+import { ApiError } from '../../api/client';
+import { MSG_REQUIREMENT_LOCKED } from '../../api/queries';
 import type { Requirement, RequirementInput, RequirementKind } from '../../api/types';
 import { REQUIREMENT_KIND_LABELS } from '../../lib/labels';
 
@@ -139,4 +141,45 @@ export function validateRequirementForm(
 
 export function firstInvalidField(errors: RequirementFormErrors): RequirementField | undefined {
   return FIELD_ORDER.find((field) => errors[field]);
+}
+
+/**
+ * The labels of the fields in the API's messages (`build_requirement`): a 400 "Campo
+ * obrigatório: {label}" or "{label}: …" (the belt not found, an order out of range, a full belt
+ * that needs an explicit order).
+ */
+const API_FIELD_LABELS: readonly (readonly [string, RequirementField])[] = [
+  ['Faixa', 'beltId'],
+  ['Tipo', 'kind'],
+  ['Categoria', 'category'],
+  ['Descrição', 'description'],
+  ['Resposta esperada', 'expectedAnswer'],
+  ['Ordem', 'sortOrder'],
+];
+
+/**
+ * The field a refusal of the API is about, for the focus after it (§ 6.7): a 400 about one of
+ * the form's fields, or the RN017 409 of an item with answers, about the belt or the kind that
+ * was changed (`values` against `initialValues`, the item as the dialog opened with it).
+ * `undefined` for any other refusal (the system busy, no connection, the profile or the item
+ * gone, the profile copying or being deleted, a 403), and for the 409 when neither changed: the
+ * focus goes to "Salvar" then.
+ */
+export function refusedField(
+  error: unknown,
+  values: RequirementFormValues,
+  initialValues: RequirementFormValues,
+): RequirementField | undefined {
+  if (!(error instanceof ApiError)) return undefined;
+  if (error.status === 409 && error.message === MSG_REQUIREMENT_LOCKED) {
+    if (values.beltId !== initialValues.beltId) return 'beltId';
+    if (values.kind !== initialValues.kind) return 'kind';
+    return undefined;
+  }
+  if (error.status !== 400) return undefined;
+  const found = API_FIELD_LABELS.find(
+    ([label]) =>
+      error.message === `Campo obrigatório: ${label}` || error.message.startsWith(`${label}:`),
+  );
+  return found?.[1];
 }

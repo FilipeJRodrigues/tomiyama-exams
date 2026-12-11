@@ -114,8 +114,13 @@ export function deletionStartedNotice(profile: RequirementProfile): string {
   return `Exclusão do perfil “${profile.name}” ${done}.`;
 }
 
-/** The notice once "Retomar exclusão" worked: the deletion goes on again. */
+/**
+ * The notice once "Retomar exclusão" got its 202: the deletion goes on again. When the 202 still
+ * says it is stalled (a mark the API had not confirmed, whose start failed again), it was only
+ * asked for again, as on the first `DELETE` (`deletionStartedNotice`).
+ */
 export function deletionResumedNotice(profile: RequirementProfile): string {
+  if (profile.delete_stalled) return deletionStartedNotice(profile);
   return `Exclusão do perfil “${profile.name}” retomada.`;
 }
 

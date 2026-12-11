@@ -97,6 +97,15 @@ describe('"Excluir perfil": when it is offered and the texts (§ 6.5)', () => {
     expect(deletionStartedNotice(deleting)).toMatch(/iniciada\.$/);
   });
 
+  it('rn017 "Retomar exclusão" with a 202 still stalled (its start failed again): the notice says it was asked for, as the first DELETE, not resumed', () => {
+    expect(deletionResumedNotice(deleteStalled)).toBe(
+      'Exclusão do perfil “Perfil do Sensei” pedida.',
+    );
+    expect(deletionResumedNotice(deleteStalled)).not.toMatch(/retomada/);
+    // Going on again: resumed.
+    expect(deletionResumedNotice(deleting)).toBe('Exclusão do perfil “Perfil do Sensei” retomada.');
+  });
+
   it('the dialog, the notices and the refusals in pt-BR, sentence case, with the name of the profile', () => {
     expect(DELETE_PROFILE_TITLE).toBe('Excluir perfil');
     expect(deleteProfileQuestion(ready)).toBe(

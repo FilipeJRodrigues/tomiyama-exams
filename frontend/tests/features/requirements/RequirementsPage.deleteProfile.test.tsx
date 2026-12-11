@@ -738,6 +738,39 @@ describe('"Excluir" a requirement profile (§ 6.5, #144)', () => {
       expect(screen.queryByRole('alert')).toBeNull();
     });
 
+    it('rn017 a 202 still stalled (a mark not confirmed, whose start failed again): "pedida", not "retomada"; still "Exclusão parada", no reread, the focus back on "Retomar exclusão"', async () => {
+      const stopFixup = emulateFocusFixup();
+      onTestFinished(stopFixup);
+      holdClock();
+      // The API took the DELETE again, but could not start the deletion: 202 as it is, stalled.
+      const deletes: string[] = [];
+      server.use(
+        http.delete(`${PROFILES_URL}/:id`, ({ request }) => {
+          deletes.push(request.url);
+          return HttpResponse.json({ ...stored(SENSEI) }, { status: 202 });
+        }),
+      );
+      const rereads = countRereads(SENSEI);
+      const { user } = await openScreen('examiner');
+      await chooseStalled(user);
+      await user.click(resumeButton());
+
+      const notice = await screen.findByText(ASKED);
+      expect(notice.closest('[role="status"]')).not.toBeNull();
+      expect(screen.queryByText(RESUMED)).toBeNull();
+      expect(deletes).toEqual([`${PROFILES_URL}/${SENSEI}`]);
+      expect(within(profileState()).getByText('Exclusão parada')).toBeInTheDocument();
+      expect(profileOptions()).toContain('Perfil do Sensei (exclusão parada)');
+      expect(screen.queryByRole('alert')).toBeNull();
+      // Disabled while it went (the browser took the focus away): back on it, for a new try.
+      await until(() => {
+        expect(resumeButton()).toBeEnabled();
+        expect(resumeButton()).toHaveFocus();
+      });
+      passTime(PROFILE_REREAD_MS * 3);
+      expect(rereads.count).toBe(0);
+    });
+
     it('rn017 the deletion ended meanwhile (404): the main profile, with the notice that it was deleted', async () => {
       const { user } = await openScreen('examiner');
       await chooseStalled(user);

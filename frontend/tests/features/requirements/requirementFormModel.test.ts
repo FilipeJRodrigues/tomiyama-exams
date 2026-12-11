@@ -1,11 +1,13 @@
 /** Client checks and API body of the requirement form (§ 6.5, RN017). */
 import { describe, expect, it } from 'vitest';
 
+import { ApiError, networkError } from '../../../src/api/client';
 import type { Requirement } from '../../../src/api/types';
 import {
   firstInvalidField,
   formValuesOf,
   newFormValues,
+  refusedField,
   requirementInputOf,
   validateRequirementForm,
   type RequirementFormValues,
@@ -120,5 +122,60 @@ describe('requirement form model', () => {
       description: 'Use no máximo 2000 caracteres.',
       expectedAnswer: 'Use no máximo 2000 caracteres.',
     });
+  });
+});
+
+describe('the field a refusal of the API is about (the focus after it, § 6.7)', () => {
+  const LOCKED =
+    'Não é possível trocar a faixa ou o tipo de um requisito com respostas registradas';
+  const opened = formValuesOf(ITEM);
+
+  it('a 400 about a field of the form, by its label in the message', () => {
+    const cases: [string, string][] = [
+      ['Campo obrigatório: Faixa', 'beltId'],
+      ['Faixa: faixa não encontrada', 'beltId'],
+      ['Tipo: valor inválido', 'kind'],
+      ['Campo obrigatório: Categoria', 'category'],
+      ['Descrição: máximo de 2000 caracteres', 'description'],
+      ['Resposta esperada: máximo de 2000 caracteres', 'expectedAnswer'],
+      ['Ordem: deve estar entre 0 e 9999', 'sortOrder'],
+      ['Ordem: a faixa já tem um item na ordem 9999; informe a ordem do novo item', 'sortOrder'],
+    ];
+    for (const [message, field] of cases) {
+      expect(refusedField(new ApiError(400, message), opened, opened)).toBe(field);
+    }
+  });
+
+  it('rn017 the 409 of an item with answers: the belt or the kind that was changed', () => {
+    const locked = new ApiError(409, LOCKED);
+    expect(refusedField(locked, { ...opened, kind: 'THEORY' }, opened)).toBe('kind');
+    expect(refusedField(locked, { ...opened, beltId: 'b2' }, opened)).toBe('beltId');
+    // Both changed: the belt, the first of them on the screen.
+    expect(refusedField(locked, { ...opened, beltId: 'b2', kind: 'THEORY' }, opened)).toBe(
+      'beltId',
+    );
+    // Neither changed (as the screen has the item): no field, the focus goes to "Salvar".
+    expect(refusedField(locked, { ...opened, description: 'Outro' }, opened)).toBeUndefined();
+  });
+
+  it('any other refusal is about no field: the focus goes to "Salvar"', () => {
+    for (const error of [
+      new ApiError(503, 'Sistema ocupado no momento. Tente de novo em instantes.'),
+      networkError(),
+      new ApiError(404, 'Requisito não encontrado'),
+      new ApiError(404, 'Perfil de requisitos não encontrado'),
+      new ApiError(403, 'Somente o administrador master altera o perfil principal de requisitos'),
+      new ApiError(
+        409,
+        'O perfil está sendo excluído. Os itens dele não podem mais ser alterados.',
+      ),
+      new ApiError(400, 'Perfil: o perfil de um requisito não pode ser alterado'),
+      // A label of the form in a message of another status is not a field refusal.
+      new ApiError(409, 'Ordem: qualquer coisa'),
+      new Error('Ordem: fora da API'),
+      null,
+    ]) {
+      expect(refusedField(error, { ...opened, kind: 'THEORY' }, opened)).toBeUndefined();
+    }
   });
 });

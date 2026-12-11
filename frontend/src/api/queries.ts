@@ -1906,6 +1906,9 @@ function applyConfirmedWrite(
 
 /** The 404 of `PUT`/`DELETE /requirements/{id}` when the item does not exist. */
 const MSG_REQUIREMENT_NOT_FOUND = 'Requisito não encontrado';
+/** The 409 of `PUT /requirements/{id}` that changes the belt or the kind of an item with answers (RN017). */
+export const MSG_REQUIREMENT_LOCKED =
+  'Não é possível trocar a faixa ou o tipo de um requisito com respostas registradas';
 
 /**
  * A refusal of an edit or a deletion. 404 "Requisito não encontrado": the item no longer
