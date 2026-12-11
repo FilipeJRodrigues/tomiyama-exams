@@ -104,9 +104,14 @@ export function deleteProfileQuestion(profile: RequirementProfile): string {
   return `Excluir o perfil “${profile.name}”? Os requisitos dele serão apagados, e isso não pode ser desfeito.`;
 }
 
-/** The notice once the API took the deletion (202): the profile shows "Excluindo…". */
+/**
+ * The notice once the API took the deletion (202): the profile shows "Excluindo…". When the 202
+ * already says the deletion is stalled (the API could not start it, "Exclusão parada"), it was
+ * only asked for, not started.
+ */
 export function deletionStartedNotice(profile: RequirementProfile): string {
-  return `Exclusão do perfil “${profile.name}” iniciada.`;
+  const done = profile.delete_stalled ? 'pedida' : 'iniciada';
+  return `Exclusão do perfil “${profile.name}” ${done}.`;
 }
 
 /** The notice once "Retomar exclusão" worked: the deletion goes on again. */

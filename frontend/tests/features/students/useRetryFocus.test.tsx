@@ -3,7 +3,8 @@
  * load. A real query whose reads the test answers by hand, and the real `LoadError`. The
  * screens' own cases are in `tests/regression/52-foco-perdido-tentar-de-novo-*.test.tsx`; here
  * is what they leave out: the first load and the background reloads never move the focus, the
- * focus waits for the end of the read, and one press moves it once.
+ * focus waits for the end of the read, one press moves it once, and a dialog of the screen that
+ * holds the focus (`held`) keeps it where it is.
  */
 import { MantineProvider } from '@mantine/core';
 import { QueryClient, QueryClientProvider, focusManager, useQuery } from '@tanstack/react-query';
@@ -53,10 +54,10 @@ function readsByHand() {
 }
 
 /** A screen with a title, another focusable place and the states of one read. */
-function Screen({ read }: { read: () => Promise<string> }) {
+function Screen({ read, held = false }: { read: () => Promise<string>; held?: boolean }) {
   const query = useQuery({ queryKey: ['dados'], queryFn: read, retry: false });
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const retryFocus = useRetryFocus([query], titleRef);
+  const retryFocus = useRetryFocus([query], titleRef, { held });
   let content: ReactNode;
   if (query.data === undefined && query.isError) {
     content = (
@@ -88,14 +89,19 @@ function renderScreen() {
   const reads = readsByHand();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const user = userEvent.setup({ delay: null });
-  render(
+  const screenWith = (held: boolean) => (
     <MantineProvider>
       <QueryClientProvider client={client}>
-        <Screen read={reads.read} />
+        <Screen read={reads.read} held={held} />
       </QueryClientProvider>
-    </MantineProvider>,
+    </MantineProvider>
   );
-  return { reads, user };
+  const { rerender } = render(screenWith(false));
+  /** A dialog of the screen holds the focus (`true`) or is gone (`false`). */
+  const setHeld = (held: boolean) => {
+    rerender(screenWith(held));
+  };
+  return { reads, user, setHeld };
 }
 
 function title(): HTMLElement {
@@ -205,6 +211,24 @@ describe('useRetryFocus: the focus after "Tentar de novo" of the load (§ 6.7)',
     await flushQueued();
 
     expect(screen.getByRole('button', { name: ELSEWHERE })).toHaveFocus();
+  });
+
+  it('a dialog holds the focus when the read ends: the focus stays, and the press is spent', async () => {
+    const { user, reads, setHeld } = await openWithLoadError();
+
+    await retryWithKeyboard(user);
+    // A dialog of the screen opens while the read goes; the focus gets lost inside it.
+    setHeld(true);
+    await reads.answer('ok');
+    expect(await screen.findByText(DATA)).toBeInTheDocument();
+    await flushQueued();
+    expect(title()).not.toHaveFocus();
+
+    // The dialog is gone (it gives the focus back itself): the press does not move it later.
+    setHeld(false);
+    await flushQueued();
+    expect(title()).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
   });
 
   it('one press moves the focus once: a later reload in the background does not', async () => {

@@ -241,10 +241,7 @@ export function RequirementsPage() {
   }
 
   const titleRef = useRef<HTMLHeadingElement>(null);
-  // Also waits for the requirements, read once the belts come.
-  const retryFocus = useRetryFocus([belts, requirements], titleRef);
   const profileSelectRef = useRef<HTMLSelectElement>(null);
-  const profilesRetryFocus = useRetryFocus([profiles], profileSelectRef);
   const newButtonRef = useRef<HTMLButtonElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   const deleteRef = useRef<HTMLDivElement>(null);
@@ -296,19 +293,36 @@ export function RequirementsPage() {
   const profileDeleteButtonRef = useRef<HTMLButtonElement>(null);
   const profileDeletionRef = useRef<HTMLDivElement>(null);
   /**
-   * A dialog that keeps the focus while it is on the screen, and gives it back when it closes:
-   * a change of the profile shown meanwhile (the profile gone after a 404 of the rename or of the
-   * deletion, the profile being deleted after the 202) does not take a focus lost inside it (a
-   * button disabled while sending) to the page behind it.
+   * A dialog of the screen is on it (also while it fades out): it keeps the focus, and gives it
+   * back when it closes. Meanwhile no effect of the page moves the focus (§ 6.7): a change of the
+   * profile shown (the profile gone after a 404, being deleted after a 409 or a 202, its deletion
+   * ended), a change of layout or the end of a resume does not take a focus lost inside the dialog
+   * (a button disabled while sending) to the page behind it.
    */
-  const holdsFocus = renaming !== null || profileDeletion !== null;
+  const holdsFocus =
+    editor !== null ||
+    deleting !== null ||
+    newProfile !== null ||
+    renaming !== null ||
+    profileDeletion !== null;
+  /** `holdsFocus` as the last commit saw it, for the effects that do not run on every render. */
+  const heldFocus = useRef(holdsFocus);
+  // Before the effects that read it.
+  useEffect(() => {
+    heldFocus.current = holdsFocus;
+  });
+  // "Tentar de novo" of a load error. Also waits for the requirements, read once the belts come.
+  const retryFocus = useRetryFocus([belts, requirements], titleRef, { held: holdsFocus });
+  const profilesRetryFocus = useRetryFocus([profiles], profileSelectRef, { held: holdsFocus });
 
   const saving = create.isPending || update.isPending;
   const beltsById = new Map((belts.data ?? []).map((belt) => [belt.id, belt]));
 
   // Table and cards are different elements: a focus on a row button would fall on the page
-  // when the width crosses the phone breakpoint (zoom, rotation). It goes to the same button.
+  // when the width crosses the phone breakpoint (zoom, rotation). It goes to the same button;
+  // with a dialog open it stays where it is (the dialog gives it back to the row when it closes).
   useEffect(() => {
+    if (heldFocus.current) return;
     if (lastAction.current) focusIfLost(actionButton(lastAction.current));
   }, [isMobile]);
 
@@ -336,7 +350,8 @@ export function RequirementsPage() {
   // started): a focus lost with them goes to the title (§ 6.7). When the profile that left is
   // one this session deleted, it goes to the select instead, which says the profile shown now.
   // Only on such a change, never on the first load; a focus the user has elsewhere (the select)
-  // stays.
+  // stays, and so does a focus lost inside an open dialog (the dialog gives it back when it
+  // closes).
   const shownProfile = useRef<ShownProfile>({ id: profile.id, editable });
   useEffect(() => {
     const before = shownProfile.current;

@@ -52,6 +52,8 @@ const GONE = 'O perfil escolhido pode ter sido excluído. A lista mostra agora o
 const QUESTION =
   'Excluir o perfil “Perfil do Sensei”? Os requisitos dele serão apagados, e isso não pode ser desfeito.';
 const STARTED = 'Exclusão do perfil “Perfil do Sensei” iniciada.';
+/** The 202 already stalled: the deletion was asked for, but the API could not start it. */
+const ASKED = 'Exclusão do perfil “Perfil do Sensei” pedida.';
 const RESUMED = 'Exclusão do perfil “Perfil do Sensei” retomada.';
 const DELETED = 'Perfil “Perfil do Sensei” excluído.';
 const SENSEI = MOCK_PROFILE_IDS.ready;
@@ -670,7 +672,9 @@ describe('"Excluir" a requirement profile (§ 6.5, #144)', () => {
       const { user } = await openScreen('examiner');
       await choose(user, 'Perfil do Sensei');
       await deleteShown(user);
-      expect(screen.getByText(STARTED)).toBeInTheDocument();
+      // Asked for, not started: the API could not start it.
+      expect(screen.getByText(ASKED)).toBeInTheDocument();
+      expect(screen.queryByText(STARTED)).toBeNull();
       expect(within(profileState()).getByText('Exclusão parada')).toBeInTheDocument();
       expect(profileOptions()).toContain('Perfil do Sensei (exclusão parada)');
       expect(resumeButton()).toBeEnabled();

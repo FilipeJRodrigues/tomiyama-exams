@@ -16,6 +16,15 @@ export interface RetryFocus {
   pressed: () => void;
 }
 
+export interface RetryFocusOptions {
+  /**
+   * A dialog of the screen holds the focus: when the reads end meanwhile, the press is spent and
+   * the focus stays where it is (never behind the dialog); the dialog gives it back when it
+   * closes. Default: false.
+   */
+  held?: boolean;
+}
+
 /**
  * The focus after "Tentar de novo" of a screen's load error (§ 6.7). Pressing it disables the
  * button while the read goes again (the browser drops the focus on the page body), and a read
@@ -35,6 +44,7 @@ export interface RetryFocus {
 export function useRetryFocus(
   reads: readonly ScreenRead[],
   destination: RefObject<HTMLElement | null>,
+  { held = false }: RetryFocusOptions = {},
 ): RetryFocus {
   const buttonRef = useRef<HTMLButtonElement>(null);
   /** A press waiting for the end of the reads. */
@@ -49,6 +59,7 @@ export function useRetryFocus(
   useEffect(() => {
     if (!asked.current || loading) return;
     asked.current = false;
+    if (held) return;
     focusIfLost([buttonRef.current, destination.current]);
   });
 

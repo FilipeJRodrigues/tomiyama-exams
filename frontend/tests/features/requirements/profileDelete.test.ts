@@ -88,12 +88,24 @@ describe('"Excluir perfil": when it is offered and the texts (§ 6.5)', () => {
     expect(isProfileMoving(MAIN_PROFILE)).toBe(false);
   });
 
+  it('rn017 a 202 already stalled (the API could not start the deletion): the notice says it was asked for, not started', () => {
+    expect(deletionStartedNotice(deleteStalled)).toBe(
+      'Exclusão do perfil “Perfil do Sensei” pedida.',
+    );
+    expect(deletionStartedNotice(deleteStalled)).not.toMatch(/iniciada/);
+    // Going on (not stalled): started.
+    expect(deletionStartedNotice(deleting)).toMatch(/iniciada\.$/);
+  });
+
   it('the dialog, the notices and the refusals in pt-BR, sentence case, with the name of the profile', () => {
     expect(DELETE_PROFILE_TITLE).toBe('Excluir perfil');
     expect(deleteProfileQuestion(ready)).toBe(
       'Excluir o perfil “Perfil do Sensei”? Os requisitos dele serão apagados, e isso não pode ser desfeito.',
     );
     expect(deletionStartedNotice(deleting)).toBe('Exclusão do perfil “Perfil do Sensei” iniciada.');
+    expect(deletionStartedNotice(deleteStalled)).toBe(
+      'Exclusão do perfil “Perfil do Sensei” pedida.',
+    );
     expect(deletionResumedNotice(deleting)).toBe('Exclusão do perfil “Perfil do Sensei” retomada.');
     expect(profileDeletedNotice(deleting)).toBe('Perfil “Perfil do Sensei” excluído.');
     expect(DELETE_PROFILE_FAILURE_TITLE).toBe('Não foi possível excluir o perfil');
@@ -104,6 +116,7 @@ describe('"Excluir perfil": when it is offered and the texts (§ 6.5)', () => {
       DELETE_PROFILE_TITLE,
       deleteProfileQuestion(ready),
       deletionStartedNotice(deleting),
+      deletionStartedNotice(deleteStalled),
       deletionResumedNotice(deleting),
       profileDeletedNotice(deleting),
       DELETE_PROFILE_FAILURE_TITLE,
