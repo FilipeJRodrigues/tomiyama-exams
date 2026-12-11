@@ -11,7 +11,6 @@ import {
 } from '../../api/types';
 import { focusIfLost } from '../exam/focus';
 import {
-  MAX_PROFILE_NAME_LENGTH,
   NEW_PROFILE_VALUES,
   firstInvalidField,
   isSourceRefusal,
@@ -22,7 +21,7 @@ import {
   type ProfileFormErrors,
   type ProfileFormValues,
 } from './profileFormModel';
-import { profileOptionLabel } from './profileText';
+import { PROFILE_NAME_HINT, profileOptionLabel } from './profileText';
 
 const TITLE = 'Novo perfil';
 
@@ -105,7 +104,7 @@ function NewProfileForm({ profiles, error, saving, onSubmit, onCancel }: FormPro
         <TextInput
           id={fieldId('name')}
           label="Nome"
-          description={`Até ${String(MAX_PROFILE_NAME_LENGTH)} caracteres, sem repetir o nome de outro perfil.`}
+          description={PROFILE_NAME_HINT}
           required
           autoComplete="off"
           value={values.name}

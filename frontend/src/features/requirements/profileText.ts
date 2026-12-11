@@ -4,6 +4,7 @@
  * API (RN017), and its message is the one shown on a refusal.
  */
 import type { RequirementProfile } from '../../api/types';
+import { MAX_PROFILE_NAME_LENGTH } from './profileFormModel';
 
 /** What the screen shows of a profile: the main one, ready, or a copy or deletion going on. */
 export type ProfileState =
@@ -39,6 +40,27 @@ export const PROFILE_LIMIT_REASON =
 /** The notice once "Novo perfil" worked: the screen shows the new profile, copying. */
 export function profileCreatedNotice(profile: RequirementProfile): string {
   return `Perfil “${profile.name}” criado.`;
+}
+
+/**
+ * Whether "Renomear" is offered for the profile shown (§ 6.5, § 3.2.1): any profile but the main
+ * one, also while it copies (the copy going on or stalled), never one being deleted. The API
+ * checks it again.
+ */
+export function canRename(profile: RequirementProfile): boolean {
+  return !profile.is_main && profile.status !== 'DELETING';
+}
+
+/** The title of the dialog that renames the profile shown (§ 6.5). */
+export const RENAME_PROFILE_TITLE = 'Renomear perfil';
+/** The title of a refusal of the rename (403: "Sem permissão"). */
+export const RENAME_FAILURE_TITLE = 'Não foi possível renomear o perfil';
+/** The description of the name field of "Novo perfil" and "Renomear perfil". */
+export const PROFILE_NAME_HINT = `Até ${String(MAX_PROFILE_NAME_LENGTH)} caracteres, sem repetir o nome de outro perfil.`;
+
+/** The notice once "Renomear perfil" worked: the profile stays chosen, under its new name. */
+export function profileRenamedNotice(profile: RequirementProfile): string {
+  return `Perfil renomeado para “${profile.name}”.`;
 }
 
 /** The notice once "Retomar cópia" worked: the copy goes on again. */

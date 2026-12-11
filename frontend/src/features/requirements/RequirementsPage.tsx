@@ -12,6 +12,7 @@ import {
   useCreateRequirement,
   useCreateRequirementProfile,
   useDeleteRequirement,
+  useRenameRequirementProfile,
   useRequirementProfileReread,
   useRequirementProfiles,
   useRequirements,
@@ -27,6 +28,7 @@ import {
   type RequirementKind,
   type RequirementProfile,
   type RequirementProfileCreateInput,
+  type RequirementProfileRenameInput,
   type RequirementProfileStatus,
 } from '../../api/types';
 import { PageTitle } from '../../app/PageTitle';
@@ -41,12 +43,15 @@ import { DeleteRequirementDialog } from './DeleteRequirementDialog';
 import { NewProfileDialog, type NewProfileState } from './NewProfileDialog';
 import { ProfileActions } from './ProfileActions';
 import { ProfilePicker } from './ProfilePicker';
+import { RenameProfileDialog, type RenameProfileState } from './RenameProfileDialog';
 import { RequirementForm } from './RequirementForm';
 import { RequirementsCards, RequirementsTable } from './RequirementsList';
 import {
   MAX_REQUIREMENT_PROFILES,
+  canRename,
   copyResumedNotice,
   profileCreatedNotice,
+  profileRenamedNotice,
   readOnlyReason,
 } from './profileText';
 import {
@@ -141,7 +146,8 @@ function Filters({ belts, beltId, kind, onBelt, onKind }: FiltersProps) {
  * come). The main profile is read only for who is not the admin master, and a profile copying
  * or being deleted for everyone; a copy going on is read again every few seconds. Any examiner
  * creates a profile ("Novo perfil", up to 3 in all) and resumes a stalled copy ("Retomar
- * cópia"); the screen then shows the profile, copying.
+ * cópia"); the screen then shows the profile, copying. Any examiner renames the profile shown
+ * when it is not the main one nor being deleted ("Renomear"), also while it copies.
  */
 export function RequirementsPage() {
   const { user } = useAuth();
@@ -243,6 +249,19 @@ export function RequirementsPage() {
   /** The profile shown at the last render: the answer of a resume may come after a change. */
   const shownNow = useRef(profile.id);
 
+  const renameProfile = useRenameRequirementProfile();
+  const [renaming, setRenaming] = useState<RenameProfileState | null>(null);
+  /** One rename at a time: a double click or Enter twice sends one `PUT`. */
+  const renameLock = useSendLock();
+  const renameButtonRef = useRef<HTMLButtonElement>(null);
+  const renameRef = useRef<HTMLDivElement>(null);
+  /**
+   * A dialog that keeps the focus while it is on the screen, and gives it back when it closes:
+   * a change of the profile shown meanwhile (the profile gone after a 404 of the rename) does not
+   * take a focus lost inside it (a button disabled while sending) to the page behind it.
+   */
+  const holdsFocus = renaming !== null;
+
   const saving = create.isPending || update.isPending;
   const beltsById = new Map((belts.data ?? []).map((belt) => [belt.id, belt]));
 
@@ -267,6 +286,7 @@ export function RequirementsPage() {
     resumeShown.current = shown;
     if (!resumeSettled.current && !left) return;
     resumeSettled.current = false;
+    if (holdsFocus) return;
     focusIfLost([resumeButtonRef.current, profileSelectRef.current, titleRef.current]);
   });
 
@@ -279,6 +299,7 @@ export function RequirementsPage() {
     const before = shownProfile.current;
     if (before.id === profile.id && before.editable === editable) return;
     shownProfile.current = { id: profile.id, editable };
+    if (holdsFocus) return;
     focusIfLost(titleRef.current);
   });
 
@@ -336,6 +357,50 @@ export function RequirementsPage() {
       // The dialog stays open with the API message: a new try may go.
       onError: newProfileLock.release,
     });
+  };
+
+  const openRename = () => {
+    renameProfile.reset();
+    renameLock.release();
+    openings.current += 1;
+    setRenaming({ profile, opened: true, key: openings.current });
+  };
+
+  const closeRename = () => {
+    // Nothing closes the dialog while the name is on its way to the API.
+    if (renameLock.held() || renameProfile.isPending) return;
+    setRenaming((current) => current && { ...current, opened: false });
+  };
+
+  /**
+   * The dialog is gone: the focus goes back to "Renomear", or, when it is no longer offered (the
+   * profile gone, being deleted), to the select, which says the profile shown.
+   */
+  const renameClosed = () => {
+    renameLock.closed();
+    setRenaming(null);
+    focusIfLost([renameButtonRef.current, profileSelectRef.current, titleRef.current], {
+      leaving: [renameRef.current],
+    });
+  };
+
+  const submitRename = (input: RequirementProfileRenameInput) => {
+    if (!renaming || renameProfile.isPending || !renameLock.take()) return;
+    const profileId = renaming.profile.id;
+    renameProfile.mutate(
+      { id: profileId, input },
+      {
+        onSuccess: (renamed) => {
+          // No new PUT while the dialog fades out: until `renameClosed`.
+          renameLock.keepUntilClosed();
+          // The profile stays chosen, under its new name.
+          if (shownNow.current === profileId) setNotice(profileRenamedNotice(renamed));
+          setRenaming((current) => current && { ...current, opened: false });
+        },
+        // The dialog stays open with the API message (a new try may go, or only "Fechar").
+        onError: renameLock.release,
+      },
+    );
   };
 
   const resume = () => {
@@ -549,6 +614,8 @@ export function RequirementsPage() {
             atLimit={profiles.data.length >= MAX_REQUIREMENT_PROFILES}
             onNew={openNewProfile}
             newButtonRef={newProfileButtonRef}
+            onRename={canRename(profile) ? openRename : undefined}
+            renameButtonRef={renameButtonRef}
           />
         )}
       </ProfilePicker>
@@ -686,6 +753,17 @@ export function RequirementsPage() {
         onSubmit={submitNewProfile}
         onClose={closeNewProfile}
         onClosed={newProfileClosed}
+      />
+      <RenameProfileDialog
+        ref={renameRef}
+        state={renaming}
+        fullScreen={isMobile}
+        profiles={profileOptions}
+        error={renameProfile.error}
+        saving={renameProfile.isPending}
+        onSubmit={submitRename}
+        onClose={closeRename}
+        onClosed={renameClosed}
       />
       <DeleteRequirementDialog
         ref={deleteRef}

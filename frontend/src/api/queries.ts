@@ -21,14 +21,18 @@ import {
   isRecentlyCreated,
   keepRecentlyCreated,
   needsSecondRead,
+  placeRenamed,
   profileClock,
   recordCopyEnd,
   recordCreatedProfile,
   recordListRead,
+  recordRenamedProfile,
   recordResumedCopy,
+  settleRenamedProfile,
   settleResumedCopy,
   waitBeforeProfileRead,
   withProfile,
+  withProfileUpdate,
 } from './recentProfiles';
 import { compareEvents, overlayRecentEventWrites, recordEventWrite } from './recentEventWrites';
 import {
@@ -66,6 +70,7 @@ import type {
   RequirementInput,
   RequirementProfile,
   RequirementProfileCreateInput,
+  RequirementProfileRenameInput,
   StudentFilters,
   StudentHistoryEntry,
   StudentInput,
@@ -364,6 +369,21 @@ export function createRequirementProfile(
   input: RequirementProfileCreateInput,
 ): Promise<RequirementProfile> {
   return api.post<RequirementProfile>('/requirement-profiles', input);
+}
+
+/**
+ * `PUT /requirement-profiles/{id}` (examiners, § 6.5, #144): renames a profile other than the main
+ * one, also while it copies; 200 with the profile under its new name (the same name answers 200
+ * and writes nothing). 404 of the profile; 403 for the main one (the master too); 400 of the
+ * name; 409 while it is being deleted, of a name another profile has, and of profiles being
+ * changed by another person; 503 when the system is busy.
+ */
+export function renameRequirementProfile(
+  api: ApiClient,
+  id: string,
+  input: RequirementProfileRenameInput,
+): Promise<RequirementProfile> {
+  return api.put<RequirementProfile>(`/requirement-profiles/${encodeURIComponent(id)}`, input);
 }
 
 /**
@@ -1364,7 +1384,9 @@ function cachedProfiles(queryClient: QueryClient): RequirementProfile[] | undefi
  * A profile read (the list or the reread of one profile, from a request that started at
  * `startedAt`, by `profileClock`), as it goes to the cache (`cached`, the list as it is when the
  * read lands): a late answer never takes a profile seen ready back to `COPYING`
- * (`readyProfiles`), nor a copy this session resumed back to stalled (`recentProfiles`).
+ * (`readyProfiles`), nor a copy this session resumed back to stalled, nor the name of a profile
+ * this session renamed back to the old one (`recentProfiles`). The name is settled first, so what
+ * `readyProfiles` records of the profile has the name the screen shows.
  */
 function settleProfile(
   queryClient: QueryClient,
@@ -1372,7 +1394,8 @@ function settleProfile(
   cached: readonly RequirementProfile[] | undefined,
   startedAt: number,
 ): RequirementProfile {
-  const settled = settleProfileRead(queryClient, read, cached);
+  const named = settleRenamedProfile(queryClient, read, startedAt);
+  const settled = settleProfileRead(queryClient, named, cached);
   return settleResumedCopy(queryClient, settled, cached, startedAt);
 }
 
@@ -1463,8 +1486,9 @@ function reloadProfilesOnRefusal(
  * `GET /requirement-profiles` (§ 6.5, #144), in the order of the API: the main profile first,
  * then by name. A profile whose copy ended since the cached list reloads its items. A late list
  * never takes a profile seen ready back to `COPYING` (`readyProfiles`), nor a copy the session
- * resumed after the list started back to stalled, nor takes out a profile the session created a
- * moment ago (`recentProfiles`).
+ * resumed after the list started back to stalled, nor the name of a profile the session renamed
+ * after the list started back to the old one (the profile goes where the API lists it under the
+ * new name), nor takes out a profile the session created a moment ago (`recentProfiles`).
  */
 export function useRequirementProfiles() {
   const api = useApi();
@@ -1475,11 +1499,10 @@ export function useRequirementProfiles() {
       const startedAt = profileClock();
       const listed = await listRequirementProfiles(api);
       const cached = cachedProfiles(queryClient);
-      const read = keepRecentlyCreated(
-        queryClient,
-        listed.map((profile) => settleProfile(queryClient, profile, cached, startedAt)),
-        cached,
+      const settled = listed.map((profile) =>
+        settleProfile(queryClient, profile, cached, startedAt),
       );
+      const read = keepRecentlyCreated(queryClient, placeRenamed(listed, settled), cached);
       reloadEndedCopies(queryClient, read);
       return read;
     },
@@ -1494,7 +1517,9 @@ export function useRequirementProfiles() {
  * 404 takes it out of the list (a profile just created by the session is read again first,
  * `readProfileOrForget`). A late answer never takes a profile seen ready (by the list,
  * meanwhile) back to `COPYING` (`readyProfiles`), nor a copy the session resumed after the
- * reread started back to stalled (`recentProfiles`).
+ * reread started back to stalled, nor the name of a profile the session renamed after the reread
+ * started back to the old one (`recentProfiles`). A new name (another examiner renamed it) moves
+ * the profile to where the API lists it.
  */
 export function useRequirementProfileReread(id: string, enabled: boolean) {
   const api = useApi();
@@ -1512,7 +1537,7 @@ export function useRequirementProfileReread(id: string, enabled: boolean) {
       const read = settleProfile(queryClient, answer, cachedProfiles(queryClient), startedAt);
       reloadEndedCopies(queryClient, [read]);
       queryClient.setQueryData<RequirementProfile[]>(queryKeys.requirementProfiles, (list) =>
-        list?.map((profile) => (profile.id === id ? read : profile)),
+        list ? withProfileUpdate(list, read) : list,
       );
       return read;
     },
@@ -1571,7 +1596,13 @@ export function useResumeRequirementProfileCopy() {
   const api = useApi();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => resumeRequirementProfileCopy(api, id),
+    // The 202 comes with the name the profile had on the server: one renamed by the session
+    // while the resume was on its way keeps its new name (`settleRenamedProfile`).
+    mutationFn: async (id: string) => {
+      const startedAt = profileClock();
+      const resumed = await resumeRequirementProfileCopy(api, id);
+      return settleRenamedProfile(queryClient, resumed, startedAt);
+    },
     onSuccess: (resumed) => {
       recordResumedCopy(queryClient, resumed);
       const read = settleProfileRead(queryClient, resumed, cachedProfiles(queryClient));
@@ -1584,6 +1615,56 @@ export function useResumeRequirementProfileCopy() {
       if (isProfileNotFound(error)) {
         forgetRequirementProfile(queryClient, id);
       } else if (error instanceof ApiError && error.status === 409) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.requirementProfiles,
+          exact: true,
+        });
+      }
+    },
+  });
+}
+
+/** The 409 of a rename (or a resume) while the profile is being deleted (#144). */
+export const MSG_PROFILE_DELETING = 'O perfil está sendo excluído';
+/** The 409 of a name another profile has, without case and accents (#144). */
+export const MSG_PROFILE_NAME_TAKEN = 'Já existe um perfil de requisitos com este nome';
+
+/**
+ * `PUT /requirement-profiles/{id}` (§ 6.5, #144): renames a profile other than the main one. On
+ * the 200 the profile takes its place in the cached profiles under the new name, where the API
+ * lists it (the main one first, then by name; `withProfileUpdate`), and in its reread, if any.
+ * The session records the rename: a read of the profiles on its way, started before the 200,
+ * lands without taking the old name back (`recentProfiles`). A 404 takes the profile out (gone);
+ * a 403 or a 409 says the profiles are not what the screen has (the main one, a profile being
+ * deleted, a name taken, another change on its way): they reload. A 503 changes nothing.
+ */
+export function useRenameRequirementProfile() {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: RequirementProfileRenameInput }) =>
+      renameRequirementProfile(api, id, input),
+    onSuccess: (renamed) => {
+      recordRenamedProfile(queryClient, renamed);
+      // What the screen has of the profile, under the new name: a 200 older than a read that
+      // already landed (one that saw the copy end, say) keeps that read, with the new name.
+      const cached = cachedProfiles(queryClient)?.map((profile) =>
+        profile.id === renamed.id ? { ...profile, name: renamed.name } : profile,
+      );
+      const settled = settleProfileRead(queryClient, renamed, cached);
+      const read = settled.name === renamed.name ? settled : { ...settled, name: renamed.name };
+      queryClient.setQueryData<RequirementProfile[]>(queryKeys.requirementProfiles, (list) =>
+        list ? withProfileUpdate(list, read) : list,
+      );
+      queryClient.setQueryData<RequirementProfile>(
+        queryKeys.requirementProfile(read.id),
+        (current) => current && read,
+      );
+    },
+    onError: (error, { id }) => {
+      if (isProfileNotFound(error)) {
+        forgetRequirementProfile(queryClient, id);
+      } else if (error instanceof ApiError && (error.status === 403 || error.status === 409)) {
         void queryClient.invalidateQueries({
           queryKey: queryKeys.requirementProfiles,
           exact: true,

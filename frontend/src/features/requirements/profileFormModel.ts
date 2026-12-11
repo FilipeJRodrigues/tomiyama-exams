@@ -1,16 +1,22 @@
 /**
- * Values, client checks and API body of "Novo perfil" (§ 6.5, § 3.2.1, #144).
+ * Values, client checks and API body of "Novo perfil" and "Renomear perfil" (§ 6.5, § 3.2.1,
+ * #144).
  *
  * The checks here are a convenience: the API validates the same fields, and decides what only it
  * knows (a name already used, without case and accents; the source gone, copying or being
- * deleted; the limit of 3 profiles). Its message is the one that counts (shown in the dialog).
+ * deleted; the limit of 3 profiles; the profile gone or being deleted). Its message is the one
+ * that counts (shown in the dialog).
  */
 import { ApiError } from '../../api/client';
+import { MSG_PROFILE_DELETING, MSG_PROFILE_NAME_TAKEN } from '../../api/queries';
 import {
+  MAIN_PROFILE,
   MAIN_PROFILE_ID,
   type RequirementProfile,
   type RequirementProfileCreateInput,
+  type RequirementProfileRenameInput,
 } from '../../api/types';
+import { foldName } from '../../lib/text';
 
 /** `MAX_PROFILE_NAME` of `domain/requirement_profiles.py`. */
 export const MAX_PROFILE_NAME_LENGTH = 60;
@@ -34,14 +40,20 @@ function lengthOf(text: string): number {
   return Array.from(text).length;
 }
 
+/** The error of a profile name in pt-BR (required, up to 60 characters), if any. */
+export function validateProfileName(name: string): string | undefined {
+  const trimmed = name.trim();
+  if (!trimmed) return 'Informe o nome.';
+  if (lengthOf(trimmed) > MAX_PROFILE_NAME_LENGTH) {
+    return `Use no máximo ${String(MAX_PROFILE_NAME_LENGTH)} caracteres.`;
+  }
+  return undefined;
+}
+
 /** Field errors in pt-BR, empty when the form can be sent. */
 export function validateProfileForm(values: ProfileFormValues): ProfileFormErrors {
-  const name = values.name.trim();
-  if (!name) return { name: 'Informe o nome.' };
-  if (lengthOf(name) > MAX_PROFILE_NAME_LENGTH) {
-    return { name: `Use no máximo ${String(MAX_PROFILE_NAME_LENGTH)} caracteres.` };
-  }
-  return {};
+  const name = validateProfileName(values.name);
+  return name === undefined ? {} : { name };
 }
 
 export function firstInvalidField(errors: ProfileFormErrors): ProfileField | undefined {
@@ -75,4 +87,73 @@ export function isSourceRefusal(error: unknown): boolean {
     error instanceof ApiError &&
     (error.message.startsWith('Perfil de origem') || error.message.startsWith('O perfil de origem'))
   );
+}
+
+/**
+ * Whether another profile has this name, without case and accents as the API compares them
+ * (`foldName`, its `fold_name`): "perfil do senséi" is the name of "Perfil do Sensei", and
+ * "Principal" (in any case) is the main one's. The profile `exceptId` does not count: its own name
+ * in another case or accents is still its own.
+ */
+export function isNameTaken(
+  name: string,
+  profiles: readonly RequirementProfile[],
+  exceptId?: string,
+): boolean {
+  const folded = foldName(name.trim());
+  return [MAIN_PROFILE, ...profiles].some(
+    (profile) => profile.id !== exceptId && foldName(profile.name) === folded,
+  );
+}
+
+/** What "Salvar" of "Renomear perfil" does with the name typed. */
+export type RenamePlan =
+  | { kind: 'invalid'; error: string }
+  | { kind: 'unchanged' }
+  | { kind: 'send'; input: RequirementProfileRenameInput };
+
+/**
+ * "Salvar" of "Renomear perfil" (§ 6.5, #144): the checks of the name (required, up to 60
+ * characters, not the name of another profile as the screen has them), or nothing to send when
+ * the name is exactly the profile's (as the dialog opened with it, or as the list has it now: the
+ * dialog just closes), or the body of `PUT /requirement-profiles/{id}`, the name without spaces
+ * at the ends. Another case or accents of its own name is a rename.
+ */
+export function planRename(
+  name: string,
+  profile: RequirementProfile,
+  profiles: readonly RequirementProfile[],
+): RenamePlan {
+  const error = validateProfileName(name);
+  if (error !== undefined) return { kind: 'invalid', error };
+  const trimmed = name.trim();
+  const current = profiles.find((item) => item.id === profile.id)?.name;
+  if (trimmed === profile.name || trimmed === current) return { kind: 'unchanged' };
+  if (isNameTaken(trimmed, profiles, profile.id)) {
+    return { kind: 'invalid', error: MSG_PROFILE_NAME_TAKEN };
+  }
+  return { kind: 'send', input: { name: trimmed } };
+}
+
+/**
+ * A refusal of a rename about the name: a field error of the API (400 "Campo obrigatório: Nome",
+ * "Nome: …") or a name another profile has (409). Shown in the field; a new try may go.
+ */
+export function isNameRefusal(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status === 409) return error.message === MSG_PROFILE_NAME_TAKEN;
+  return (
+    error.status === 400 &&
+    (error.message === 'Campo obrigatório: Nome' || error.message.startsWith('Nome:'))
+  );
+}
+
+/**
+ * A refusal of a rename that no new try would change: the profile is gone (404), is the main one
+ * (403) or is being deleted (409). The dialog shows the message and only "Fechar".
+ */
+export function isFinalRenameRefusal(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status === 404 || error.status === 403) return true;
+  return error.status === 409 && error.message === MSG_PROFILE_DELETING;
 }

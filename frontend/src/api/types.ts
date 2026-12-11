@@ -350,6 +350,14 @@ export interface RequirementProfileCreateInput {
 }
 
 /**
+ * Body of `PUT /requirement-profiles/{id}` (§ 6.5, #144): the new name (the same rules as the
+ * creation; its own name in another case or accents is accepted). The main one is never renamed.
+ */
+export interface RequirementProfileRenameInput {
+  name: string;
+}
+
+/**
  * The main profile as the API sends it (`backend/README.md`): fixed id and name, always ready,
  * never renamed nor deleted. The screen counts on it before the list of profiles comes.
  */

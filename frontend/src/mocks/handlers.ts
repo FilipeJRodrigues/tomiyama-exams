@@ -17,11 +17,10 @@
  * the belt edit (`update_belt`, `apply_belt_update` in `domain/belts.py`: RN015; only the
  * admin master changes name, kyū, order, level and colors, #142), the
  * requirements CRUD (`handlers/requirements.py`, `build_requirement` in
- * `domain/requirements.py`: RN017) by profile, with the profiles listed, read, created and their
- * stalled copy resumed (`handlers/requirement_profiles.py`, `domain/requirement_profiles.py`,
- * #144; a copy going on advances on each read of its profile) and the events CRUD
- * (`handlers/events.py`,
- * `domain/events.py`: RN016). The academy screen (§ 6.6) gets the logos
+ * `domain/requirements.py`: RN017) by profile, with the profiles listed, read, created, renamed
+ * and their stalled copy resumed (`handlers/requirement_profiles.py`,
+ * `domain/requirement_profiles.py`, #144; a copy going on advances on each read of its profile)
+ * and the events CRUD (`handlers/events.py`, `domain/events.py`: RN016). The academy screen (§ 6.6) gets the logos
  * (`handlers/logos.py`, `parse_image_upload` in `domain/images.py`: RN012), with a data URL
  * in place of the pre-signed S3 URL.
  */
@@ -176,6 +175,7 @@ const MSG_SOURCE_PROFILE_COPYING =
   'O perfil de origem ainda está sendo copiado. Aguarde o fim da cópia.';
 const MSG_PROFILE_LIMIT = `Limite de ${String(MAX_PROFILES)} perfis de requisitos atingido. Exclua um perfil para criar outro.`;
 const MSG_PROFILE_NAME_TAKEN = 'Já existe um perfil de requisitos com este nome';
+const MSG_MAIN_PROFILE_RENAME = 'O nome do perfil principal não pode ser alterado';
 const MSG_PROFILE_DELETING = 'O perfil está sendo excluído';
 const MSG_PROFILE_READY = 'A cópia deste perfil já terminou';
 const MSG_COPY_IN_PROGRESS = 'A cópia deste perfil está em andamento. Aguarde.';
@@ -573,10 +573,8 @@ function advanceCopy(db: MockDb, profile: RequirementProfile): void {
  * Like `plan_new_profile` (#144): the source (absent or blank: the main one) exists (404), is not
  * being deleted (409) and has finished its copy (409); then the limit of 3 profiles, every stored
  * one counting whatever its status (409; it wins over a taken name); then the name, unique
- * without case and accents as `check_name_available` folds it (`foldName`, the `fold_name` of
- * the API: "Straße" and "Strasse" are the same name, "⭐️" and "⭐" are not), "Principal"
- * included (409). The new profile is `COPYING` from its source, its copy just started (no
- * progress yet).
+ * without case and accents, "Principal" included (`checkNameAvailable`, 409). The new profile is
+ * `COPYING` from its source, its copy just started (no progress yet).
  */
 function planNewProfile(
   db: MockDb,
@@ -591,10 +589,7 @@ function planNewProfile(
   if (1 + db.requirementProfiles.length >= MAX_PROFILES) {
     throw new MockConflictError(MSG_PROFILE_LIMIT);
   }
-  const folded = foldName(name);
-  if ([MAIN_PROFILE, ...db.requirementProfiles].some((item) => foldName(item.name) === folded)) {
-    throw new MockConflictError(MSG_PROFILE_NAME_TAKEN);
-  }
+  checkNameAvailable(db, name);
   const now = utcNowIso();
   return {
     id: crypto.randomUUID(),
@@ -611,6 +606,38 @@ function planNewProfile(
     delete_updated_at: null,
     delete_stalled: false,
   };
+}
+
+/**
+ * Like `check_name_available`: a name another profile has, without case and accents as the API
+ * folds it (`foldName`, the `fold_name` of the API: "Straße" and "Strasse" are the same name,
+ * "⭐️" and "⭐" are not), "Principal" included, is refused (409). The profile `exceptId` does not
+ * count: its own name in another case or accents is still its own.
+ */
+function checkNameAvailable(db: MockDb, name: string, exceptId?: string): void {
+  const folded = foldName(name);
+  if (
+    [MAIN_PROFILE, ...db.requirementProfiles].some(
+      (item) => item.id !== exceptId && foldName(item.name) === folded,
+    )
+  ) {
+    throw new MockConflictError(MSG_PROFILE_NAME_TAKEN);
+  }
+}
+
+/**
+ * Like `renamed` (#144): the profile, read again with the name (404 if it went away meanwhile),
+ * is not being deleted (409) and no other profile has the name (409). The same name writes
+ * nothing; any other (its own in another case or accents too) is written, and the list orders it
+ * by the new name (`listProfiles`). Renaming is allowed during the copy.
+ */
+function renameProfile(db: MockDb, id: string, name: string): RequirementProfile {
+  const profile = db.requirementProfiles.find((item) => item.id === id);
+  if (!profile) throw new MockNotFoundError(MSG_PROFILE_NOT_FOUND);
+  if (profile.status === 'DELETING') throw new MockConflictError(MSG_PROFILE_DELETING);
+  checkNameAvailable(db, name, id);
+  if (profile.name !== name) profile.name = name;
+  return profile;
 }
 
 /**
@@ -1760,6 +1787,25 @@ export function createHandlers({
         const created = planNewProfile(db, name, sourceId, claims.sub);
         db.requirementProfiles.push(created);
         return HttpResponse.json({ ...created }, { status: 202 });
+      });
+    }),
+
+    // Like `rename_profile` (#144): examiners only (the master too); 403 for the main one, for
+    // everyone; 404 of the profile; 400 of the body or of the name (trimmed, up to 60
+    // characters); then `renameProfile` (404, 409 while it is being deleted, 409 of a name
+    // another profile has). 200 with the profile; the same name answers 200 and writes nothing.
+    http.put(url('/requirement-profiles/:id'), ({ request, params }) => {
+      const claims = claimsFrom(request);
+      if (!claims) return unauthorized();
+      if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
+      const id = typeof params.id === 'string' ? params.id : '';
+      if (id === MAIN_PROFILE_ID) return errorResponse(403, MSG_MAIN_PROFILE_RENAME);
+      if (!findProfile(db, id)) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
+      return withValidation(async () => {
+        const payload = await readPayload(request);
+        const name = requiredStr(payload, 'name', 'Nome', MAX_PROFILE_NAME);
+        const renamed = renameProfile(db, id, name);
+        return HttpResponse.json({ ...renamed });
       });
     }),
 
