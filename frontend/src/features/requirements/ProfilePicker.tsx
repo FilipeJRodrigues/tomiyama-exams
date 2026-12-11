@@ -46,7 +46,12 @@ interface Props {
   selectRef?: Ref<HTMLSelectElement>;
   /** "Retomar cópia", beside the "Cópia parada" seal, while the copy shown is stalled (#144). */
   onResume?: () => void;
-  /** The resume is on its way: the button shows it. */
+  /**
+   * "Retomar exclusão", beside the "Exclusão parada" seal, while the deletion shown is stalled
+   * (#144, step 4c-2): the same place and the same ref as "Retomar cópia" (only one is shown).
+   */
+  onResumeDeletion?: () => void;
+  /** The resume (of the copy or of the deletion) is on its way: the button shows it. */
   resuming?: boolean;
   resumeRef?: Ref<HTMLButtonElement>;
   /** What goes under the select and its state (the profile actions, a refusal). */
@@ -61,9 +66,10 @@ interface Props {
  * "Exclusão parada") and, when its items are read only, a lock with the reason. Both are the
  * select's description, under it: a screen reader says them with the select (§ 6.7). The
  * progress is not a live region: it changes every few seconds while the copy goes on. A stalled
- * copy has "Retomar cópia" beside its seal (#144, step 4b), outside the description: a button
- * read as the select's state would have no role. It comes right after the select (the next Tab
- * stop), and `ProfilePicker.module.css` shows it between the seal and the reason.
+ * copy has "Retomar cópia" beside its seal (#144, step 4b), and a stalled deletion "Retomar
+ * exclusão" (step 4c-2), outside the description: a button read as the select's state would have
+ * no role. It comes right after the select (the next Tab stop), and `ProfilePicker.module.css`
+ * shows it between the seal and the reason.
  */
 export function ProfilePicker({
   profiles,
@@ -72,6 +78,7 @@ export function ProfilePicker({
   onChange,
   selectRef,
   onResume,
+  onResumeDeletion,
   resuming = false,
   resumeRef,
   children,
@@ -109,19 +116,24 @@ export function ProfilePicker({
       </>
     ) : undefined;
 
-  const resumeButton =
-    state === 'copyStalled' && onResume ? (
-      <Button
-        ref={resumeRef}
-        variant="default"
-        leftSection={<IconRefresh size={18} aria-hidden />}
-        loading={resuming}
-        onClick={onResume}
-        className={classes.resume}
-      >
-        Retomar cópia
-      </Button>
-    ) : null;
+  let resumeAction: { label: string; onClick: () => void } | null = null;
+  if (state === 'copyStalled' && onResume) {
+    resumeAction = { label: 'Retomar cópia', onClick: onResume };
+  } else if (state === 'deleteStalled' && onResumeDeletion) {
+    resumeAction = { label: 'Retomar exclusão', onClick: onResumeDeletion };
+  }
+  const resumeButton = resumeAction && (
+    <Button
+      ref={resumeRef}
+      variant="default"
+      leftSection={<IconRefresh size={18} aria-hidden />}
+      loading={resuming}
+      onClick={resumeAction.onClick}
+      className={classes.resume}
+    >
+      {resumeAction.label}
+    </Button>
+  );
 
   return (
     <Stack gap="xs">
@@ -134,10 +146,10 @@ export function ProfilePicker({
           onChange(event.currentTarget.value);
         }}
         description={description}
-        // Under the select: the seal and the lock line, on one line with "Retomar cópia".
+        // Under the select: the seal and the lock line, on one line with the resume button.
         inputWrapperOrder={['label', 'input', 'description', 'error']}
         descriptionProps={{ component: 'div', 'data-profile-state': state }}
-        // "Retomar cópia" right after the select, outside its description.
+        // "Retomar cópia" or "Retomar exclusão" right after the select, outside its description.
         inputContainer={(input) => (
           <>
             {input}

@@ -18,6 +18,7 @@ import {
   COPY_END_SECOND_READ_MS,
   CREATED_PROFILE_RETRIES,
   CREATED_PROFILE_RETRY_MS,
+  deletionOf,
   isRecentlyCreated,
   keepRecentlyCreated,
   needsSecondRead,
@@ -25,9 +26,11 @@ import {
   profileClock,
   recordCopyEnd,
   recordCreatedProfile,
+  recordDeletion,
   recordListRead,
   recordRenamedProfile,
   recordResumedCopy,
+  settleDeletedProfile,
   settleRenamedProfile,
   settleResumedCopy,
   waitBeforeProfileRead,
@@ -399,6 +402,19 @@ export function resumeRequirementProfileCopy(
     `/requirement-profiles/${encodeURIComponent(id)}/copy`,
     undefined,
   );
+}
+
+/**
+ * `DELETE /requirement-profiles/{id}`, no body (examiners, § 6.5, #144): 202 with the profile in
+ * `DELETING` (its items are deleted in the background; once they are gone, the profile leaves the
+ * list and its `GET` answers 404). With the start of the deletion failed, the 202 comes with
+ * `delete_stalled`. Again on a profile being deleted: 202 with it as it is, or, stalled, the
+ * deletion resumed (503 if it could not start). Refusals, in order: 403 for the main one (the
+ * master too); 404 of the profile; 409 of its copy going on, of a copy made from it and of an
+ * event that uses it (RN017); also 409 of the profiles being changed by another person and 503.
+ */
+export function deleteRequirementProfile(api: ApiClient, id: string): Promise<RequirementProfile> {
+  return api.delete<RequirementProfile>(`/requirement-profiles/${encodeURIComponent(id)}`);
 }
 
 function requirementPath(id: string): string {
@@ -1385,8 +1401,10 @@ function cachedProfiles(queryClient: QueryClient): RequirementProfile[] | undefi
  * `startedAt`, by `profileClock`), as it goes to the cache (`cached`, the list as it is when the
  * read lands): a late answer never takes a profile seen ready back to `COPYING`
  * (`readyProfiles`), nor a copy this session resumed back to stalled, nor the name of a profile
- * this session renamed back to the old one (`recentProfiles`). The name is settled first, so what
- * `readyProfiles` records of the profile has the name the screen shows.
+ * this session renamed back to the old one, nor a profile whose deletion this session started
+ * (or resumed) out of `DELETING` or back to "Exclusão parada" (`recentProfiles`). The name and
+ * the deletion are settled first, so what `readyProfiles` records of the profile is what the
+ * screen shows.
  */
 function settleProfile(
   queryClient: QueryClient,
@@ -1395,7 +1413,8 @@ function settleProfile(
   startedAt: number,
 ): RequirementProfile {
   const named = settleRenamedProfile(queryClient, read, startedAt);
-  const settled = settleProfileRead(queryClient, named, cached);
+  const deleting = settleDeletedProfile(queryClient, named, cached, startedAt);
+  const settled = settleProfileRead(queryClient, deleting, cached);
   return settleResumedCopy(queryClient, settled, cached, startedAt);
 }
 
@@ -1510,12 +1529,14 @@ export function useRequirementProfiles() {
 }
 
 /**
- * Reads one profile again every `PROFILE_REREAD_MS` while `enabled` (the screen shows it copying,
- * #144), from one interval after the list that showed it; never while the tab is hidden, and
- * no more once the screen goes or shows another profile. Each answer takes the profile's place
- * in the cached list, where the screen reads it; the end of the copy reloads its items, and a
- * 404 takes it out of the list (a profile just created by the session is read again first,
- * `readProfileOrForget`). A late answer never takes a profile seen ready (by the list,
+ * Reads one profile again every `PROFILE_REREAD_MS` while `enabled` (the screen shows it copying
+ * or being deleted, not stalled, #144), from one interval after the list that showed it; never
+ * while the tab is hidden, and no more once the screen goes or shows another profile. Each answer
+ * takes the profile's place in the cached list, where the screen reads it; the end of the copy
+ * reloads its items, and a 404 (the end of a deletion) takes it out of the list (a profile just
+ * created by the session is read again first, `readProfileOrForget`). A late answer never takes
+ * a profile whose deletion the session started back out of `DELETING` (`recentProfiles`), nor a
+ * profile seen ready (by the list,
  * meanwhile) back to `COPYING` (`readyProfiles`), nor a copy the session resumed after the
  * reread started back to stalled, nor the name of a profile the session renamed after the reread
  * started back to the old one (`recentProfiles`). A new name (another examiner renamed it) moves
@@ -1672,6 +1693,117 @@ export function useRenameRequirementProfile() {
       }
     },
   });
+}
+
+/** The 409s of `DELETE /requirement-profiles/{id}` that say why it is not deleted (RN017, #144). */
+export const MSG_PROFILE_IN_USE = 'O perfil é usado por um evento e não pode ser excluído';
+export const MSG_DELETE_COPY_IN_PROGRESS =
+  'A cópia deste perfil está em andamento. Aguarde o fim da cópia para excluí-lo.';
+export const MSG_PROFILE_IS_COPY_SOURCE =
+  'O perfil está sendo copiado para outro perfil. Aguarde o fim da cópia, ou exclua o perfil em cópia, para excluí-lo.';
+
+/**
+ * The 202 of a `DELETE /requirement-profiles/{id}` (#144, step 4c-2): the deletion started or
+ * resumed. The session records it (`recentProfiles`): a read of the profiles on its way, read on
+ * the server before it, lands without taking the profile out of `DELETING` or back to "Exclusão
+ * parada", and the end of the deletion is the one it asked for. The profile takes its place in
+ * the cached profiles and in its reread, which comes one interval later
+ * (`useRequirementProfileReread`) while the deletion is not stalled.
+ */
+function applyDeletion(queryClient: QueryClient, deleted: RequirementProfile): void {
+  recordDeletion(queryClient, deleted);
+  const read = settleProfileRead(queryClient, deleted, cachedProfiles(queryClient));
+  queryClient.setQueryData<RequirementProfile[]>(queryKeys.requirementProfiles, (list) =>
+    list ? withProfileUpdate(list, read) : list,
+  );
+  queryClient.setQueryData<RequirementProfile>(queryKeys.requirementProfile(read.id), read);
+}
+
+/**
+ * A refusal of a `DELETE /requirement-profiles/{id}`: a 404 takes the profile out (gone); for
+ * "Retomar exclusão" (`ended`), that is the end of the deletion, recorded as the session's (the
+ * screen says the profile was deleted). A 403 or a 409 says the profiles are not what the screen
+ * has (an event uses it, a copy, another change on its way): they reload. A 503 or no answer
+ * changes nothing.
+ */
+function reloadOnDeletionRefusal(
+  queryClient: QueryClient,
+  error: unknown,
+  id: string,
+  ended: boolean,
+): void {
+  if (isProfileNotFound(error)) {
+    const shown = cachedProfiles(queryClient)?.find((profile) => profile.id === id);
+    if (ended && shown) recordDeletion(queryClient, shown);
+    forgetRequirementProfile(queryClient, id);
+  } else if (error instanceof ApiError && (error.status === 403 || error.status === 409)) {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.requirementProfiles, exact: true });
+  }
+}
+
+/**
+ * The `DELETE` of both mutations below. The 202 comes with the name the profile had on the
+ * server: one renamed by the session while it was on its way keeps its new name.
+ */
+function useDeleteProfileRequest() {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return async (id: string): Promise<RequirementProfile> => {
+    const startedAt = profileClock();
+    const deleted = await deleteRequirementProfile(api, id);
+    return settleRenamedProfile(queryClient, deleted, startedAt);
+  };
+}
+
+/**
+ * "Excluir perfil" (§ 6.5, #144, step 4c-2): `DELETE /requirement-profiles/{id}` of a profile that
+ * is not the main one, ready or with its copy stalled. On the 202 the profile shows "Excluindo…"
+ * (or "Exclusão parada", when its start failed), and the session records the deletion
+ * (`applyDeletion`). A 404 takes the profile out (gone: someone else deleted it); a 403 or a 409
+ * reloads the profiles (RN017: an event uses it, a copy goes on); a 503 changes nothing.
+ */
+export function useDeleteRequirementProfile() {
+  const queryClient = useQueryClient();
+  const request = useDeleteProfileRequest();
+  return useMutation({
+    mutationFn: request,
+    onSuccess: (deleted) => {
+      applyDeletion(queryClient, deleted);
+    },
+    onError: (error, id) => {
+      reloadOnDeletionRefusal(queryClient, error, id, false);
+    },
+  });
+}
+
+/**
+ * "Retomar exclusão" (§ 6.5, #144, step 4c-2): the same `DELETE`, for a stalled deletion. On the
+ * 202 the deletion goes on again ("Excluindo…", read again every 5 s; `applyDeletion`). A 404 says
+ * the deletion ended meanwhile: the profile goes out, as the session asked; a 409 reloads the
+ * profiles; a 503 changes nothing (still stalled, a new try may go).
+ */
+export function useResumeRequirementProfileDeletion() {
+  const queryClient = useQueryClient();
+  const request = useDeleteProfileRequest();
+  return useMutation({
+    mutationFn: request,
+    onSuccess: (resumed) => {
+      applyDeletion(queryClient, resumed);
+    },
+    onError: (error, id) => {
+      reloadOnDeletionRefusal(queryClient, error, id, true);
+    },
+  });
+}
+
+/**
+ * Whether this session asked for the deletion of a profile (`recentProfiles`): the profile as it
+ * was recorded then, or `undefined`. A profile that leaves the screen after that was deleted as
+ * asked, not by someone else.
+ */
+export function useSessionDeletions(): (id: string) => RequirementProfile | undefined {
+  const queryClient = useQueryClient();
+  return (id) => deletionOf(queryClient, id);
 }
 
 /**

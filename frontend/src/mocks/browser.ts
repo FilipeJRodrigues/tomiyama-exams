@@ -15,6 +15,8 @@ export async function startMockWorker(baseUrl: string): Promise<void> {
         closingDemo: true,
         requirementProfiles: true,
         stalledCopy: true,
+        profileInUse: true,
+        stalledDeletion: true,
       }),
     }),
   );

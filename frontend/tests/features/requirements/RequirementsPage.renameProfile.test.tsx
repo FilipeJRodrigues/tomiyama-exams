@@ -387,7 +387,9 @@ describe('"Renomear" (§ 6.5, #144)', () => {
       await dialogGone();
       expect(stored(SENSEI).name).toBe('Faixa preta 2027');
       expect(renameButton()).toHaveFocus();
-      // Then the belt filter.
+      // Then "Excluir" (#144, step 4c-2: the ready profile may be deleted), then the belt filter.
+      await user.tab();
+      expect(screen.getByRole('button', { name: 'Excluir' })).toHaveFocus();
       await user.tab();
       expect(beltFilter()).toHaveFocus();
     });

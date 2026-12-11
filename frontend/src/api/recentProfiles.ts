@@ -28,6 +28,18 @@
  *   profile copying, the answer of a resume) may have been read on the server before the rename:
  *   it never takes the old name back to the screen (`settleRenamedProfile`). A read that started
  *   after the 200 goes in as read (another examiner may have renamed it again).
+ * - **The deletions it asked for** (`DELETE /requirement-profiles/{id}`, #144, step 4c-2): when
+ *   the last 202 came (the deletion started, or resumed by "Retomar exclusão"), and the profile in
+ *   it, `DELETING`. The API answers 202 only once the deletion is confirmed, and a confirmed
+ *   deletion is never cancelled (`backend/README.md`, "Excluir um perfil de requisitos"). A read
+ *   of the profiles that started before that 202 (or at the same moment) was read on the server
+ *   before it: it never takes the profile out of `DELETING`, nor back to "Exclusão parada" after
+ *   a resume (`settleDeletedProfile`); the profile stays as the screen has it. A read that
+ *   started after the 202 goes in as read, and a 404 always counts (the profile is gone). The
+ *   404 of "Retomar exclusão" (the deletion ended meanwhile) is recorded too: either way the
+ *   screen says the profile was deleted, as asked, and not that someone else deleted it
+ *   (`deletionOf`). A profile created a moment ago and then deleted is no longer read again on a
+ *   404 (`isRecentlyCreated`).
  *
  * Every moment here (the records and the start of the reads compared with them) comes from one
  * clock, `profileClock`: the monotonic `performance.now()`, never `Date.now()`. A change of the
@@ -68,6 +80,11 @@ interface SessionLog {
   resumes: Map<string, { at: number; profile: RequirementProfile }>;
   /** id → the last rename: when the 200 came (`profileClock`) and the name in it. */
   renames: Map<string, { at: number; name: string }>;
+  /**
+   * id → the last 202 of its deletion (started or resumed), or the 404 of a resume: when
+   * (`profileClock`) and the profile as the screen had it then.
+   */
+  deletions: Map<string, { at: number; profile: RequirementProfile }>;
 }
 
 const sessions = new WeakMap<QueryClient, SessionLog>();
@@ -81,6 +98,7 @@ function logOf(queryClient: QueryClient): SessionLog {
       listReads: new Map(),
       resumes: new Map(),
       renames: new Map(),
+      deletions: new Map(),
     };
     sessions.set(queryClient, log);
   }
@@ -194,6 +212,47 @@ export function settleRenamedProfile(
   const rename = sessions.get(queryClient)?.renames.get(read.id);
   if (rename === undefined || startedAt > rename.at || read.name === rename.name) return read;
   return { ...read, name: rename.name };
+}
+
+/**
+ * The deletion of this profile is the session's (#144, step 4c-2): the API answered 202 for its
+ * `DELETE` (started or resumed, `profile` in `DELETING`), or 404 for "Retomar exclusão" (it ended
+ * meanwhile; `profile` as the screen had it). From now on a 404 of it is the end the session
+ * asked for, not a passing one of a profile just created.
+ */
+export function recordDeletion(queryClient: QueryClient, profile: RequirementProfile): void {
+  const log = logOf(queryClient);
+  log.deletions.set(profile.id, { at: profileClock(), profile });
+  log.created.delete(profile.id);
+}
+
+/**
+ * The profile whose deletion this session asked for (see `recordDeletion`), as recorded then;
+ * `undefined` when it did not.
+ */
+export function deletionOf(queryClient: QueryClient, id: string): RequirementProfile | undefined {
+  return sessions.get(queryClient)?.deletions.get(id)?.profile;
+}
+
+/**
+ * A profile read (`read`, from a request that started at `startedAt`, by `profileClock`), as it
+ * may go to the cache after this session got a 202 for its deletion. A read that started before
+ * the last 202 (or at the same moment) was read on the server before it: the profile stays as
+ * the cache has it, `DELETING` (`cached`, the list of profiles as it is when the read lands), or,
+ * when the cache does not have it so, as the 202 brought it. So a late read never takes it out of
+ * `DELETING` (the deletion is confirmed and never cancelled), nor back to "Exclusão parada"
+ * after "Retomar exclusão". Any other read goes in as read: one that started after the 202.
+ */
+export function settleDeletedProfile(
+  queryClient: QueryClient,
+  read: RequirementProfile,
+  cached: readonly RequirementProfile[] | undefined,
+  startedAt: number,
+): RequirementProfile {
+  const deletion = sessions.get(queryClient)?.deletions.get(read.id);
+  if (deletion === undefined || startedAt > deletion.at) return read;
+  const current = cached?.find((item) => item.id === read.id);
+  return current?.status === 'DELETING' ? current : deletion.profile;
 }
 
 /** Drops what the session did and saw of the profiles (end of session). */

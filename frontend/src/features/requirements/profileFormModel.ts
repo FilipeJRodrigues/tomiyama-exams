@@ -8,7 +8,13 @@
  * that counts (shown in the dialog).
  */
 import { ApiError } from '../../api/client';
-import { MSG_PROFILE_DELETING, MSG_PROFILE_NAME_TAKEN } from '../../api/queries';
+import {
+  MSG_DELETE_COPY_IN_PROGRESS,
+  MSG_PROFILE_DELETING,
+  MSG_PROFILE_IN_USE,
+  MSG_PROFILE_IS_COPY_SOURCE,
+  MSG_PROFILE_NAME_TAKEN,
+} from '../../api/queries';
 import {
   MAIN_PROFILE,
   MAIN_PROFILE_ID,
@@ -156,4 +162,24 @@ export function isFinalRenameRefusal(error: unknown): boolean {
   if (!(error instanceof ApiError)) return false;
   if (error.status === 404 || error.status === 403) return true;
   return error.status === 409 && error.message === MSG_PROFILE_DELETING;
+}
+
+/** The 409s of `DELETE /requirement-profiles/{id}` that say why the profile is not deleted. */
+const FINAL_DELETE_CONFLICTS: ReadonlySet<string> = new Set([
+  MSG_PROFILE_IN_USE,
+  MSG_DELETE_COPY_IN_PROGRESS,
+  MSG_PROFILE_IS_COPY_SOURCE,
+]);
+
+/**
+ * A refusal of "Excluir perfil" that no new try would change (§ 6.5, RN017): an event uses the
+ * profile, its copy goes on or another profile is being copied from it (409), the profile is gone
+ * (404) or is the main one (403). The dialog shows the message and only "Fechar". Any other (the
+ * profiles being changed by another person, the system busy, no connection) leaves "Excluir
+ * perfil" for a new try.
+ */
+export function isFinalDeleteRefusal(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status === 404 || error.status === 403) return true;
+  return error.status === 409 && FINAL_DELETE_CONFLICTS.has(error.message);
 }

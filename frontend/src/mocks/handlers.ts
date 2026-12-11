@@ -17,9 +17,10 @@
  * the belt edit (`update_belt`, `apply_belt_update` in `domain/belts.py`: RN015; only the
  * admin master changes name, kyū, order, level and colors, #142), the
  * requirements CRUD (`handlers/requirements.py`, `build_requirement` in
- * `domain/requirements.py`: RN017) by profile, with the profiles listed, read, created, renamed
- * and their stalled copy resumed (`handlers/requirement_profiles.py`,
- * `domain/requirement_profiles.py`, #144; a copy going on advances on each read of its profile)
+ * `domain/requirements.py`: RN017) by profile, with the profiles listed, read, created, renamed,
+ * deleted and their stalled copy or deletion resumed (`handlers/requirement_profiles.py`,
+ * `domain/requirement_profiles.py`, #144; a copy or a deletion going on advances on each read of
+ * its profile)
  * and the events CRUD (`handlers/events.py`, `domain/events.py`: RN016). The academy screen (§ 6.6) gets the logos
  * (`handlers/logos.py`, `parse_image_upload` in `domain/images.py`: RN012), with a data URL
  * in place of the pre-signed S3 URL.
@@ -60,6 +61,7 @@ import { ageInYears, formatDate, parseIsoDate, todayIso } from '../lib/dates';
 import { compareByName, foldName, foldText } from '../lib/text';
 import {
   MOCK_COPY_STEP,
+  MOCK_DELETE_STEP,
   createMockDb,
   mockCopiedRequirementId,
   mockCopyOf,
@@ -179,6 +181,14 @@ const MSG_MAIN_PROFILE_RENAME = 'O nome do perfil principal não pode ser altera
 const MSG_PROFILE_DELETING = 'O perfil está sendo excluído';
 const MSG_PROFILE_READY = 'A cópia deste perfil já terminou';
 const MSG_COPY_IN_PROGRESS = 'A cópia deste perfil está em andamento. Aguarde.';
+const MSG_MAIN_PROFILE_DELETE = 'O perfil principal não pode ser excluído';
+const MSG_PROFILE_IN_USE = 'O perfil é usado por um evento e não pode ser excluído';
+const MSG_DELETE_COPY_IN_PROGRESS =
+  'A cópia deste perfil está em andamento. Aguarde o fim da cópia para excluí-lo.';
+const MSG_PROFILE_IS_COPY_SOURCE =
+  'O perfil está sendo copiado para outro perfil. Aguarde o fim da cópia, ou exclua o perfil em cópia, para excluí-lo.';
+/** `MAX_PATH_ID_BYTES` of `handlers/http.py`: a longer path id is a 404 before any read. */
+const MAX_PATH_ID_BYTES = 1024;
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
 /** `include` of `GET /events/{id}/exams` (#211): only `marked_count`. */
 const INCLUDE_MARKED_COUNT = 'marked_count';
@@ -649,6 +659,67 @@ function resumeRefusal(profile: RequirementProfile): Response | null {
   if (profile.status !== 'COPYING') return errorResponse(409, MSG_PROFILE_READY);
   if (!profile.copy_stalled) return errorResponse(409, MSG_COPY_IN_PROGRESS);
   return null;
+}
+
+/**
+ * Like `plan_deletion` and the reading of the events (`any_event_uses_profile`) of
+ * `delete_profile`, for a profile not being deleted yet (#144): its copy going on (409; a stalled
+ * copy may be deleted), another profile still copying from it (409, the copy going on or
+ * stalled), an event that uses it, open or closed (409; an event without a profile is the main
+ * one's and never blocks).
+ */
+function deletionRefusal(db: MockDb, profile: RequirementProfile): Response | null {
+  if (profile.status === 'COPYING' && !profile.copy_stalled) {
+    return errorResponse(409, MSG_DELETE_COPY_IN_PROGRESS);
+  }
+  if (
+    db.requirementProfiles.some(
+      (other) => other.status === 'COPYING' && other.source_profile_id === profile.id,
+    )
+  ) {
+    return errorResponse(409, MSG_PROFILE_IS_COPY_SOURCE);
+  }
+  if (db.events.some((event) => (event.profile_id ?? MAIN_PROFILE_ID) === profile.id)) {
+    return errorResponse(409, MSG_PROFILE_IN_USE);
+  }
+  return null;
+}
+
+/**
+ * The profile goes to `DELETING`, confirmed (no event uses it), and the background deletion
+ * starts: its first sign of life now. With `stallNextDeletion` (once), the start fails as when
+ * the API cannot invoke the function: no sign of life, `delete_stalled` at once. A copy stalled
+ * before is no longer a copy (`copy_stalled` is only computed for `COPYING`).
+ */
+function startDeletion(db: MockDb, profile: RequirementProfile): void {
+  const failed = db.stallNextDeletion === true;
+  db.stallNextDeletion = false;
+  profile.status = 'DELETING';
+  profile.copy_stalled = false;
+  profile.delete_updated_at = failed ? null : utcNowIso();
+  profile.delete_stalled = failed;
+}
+
+/**
+ * One step of a deletion going on, as the background deletion does it (#144): the next
+ * `MOCK_DELETE_STEP` items of the profile, never one with answers (it stays, and the deletion
+ * stops there, as `BLOCKED`), with the new sign of life. A read that finds nothing left to delete
+ * takes the profile out (the name and its place free): `true`, and the read answers 404. A stalled
+ * deletion does not move (until a test or a resume says so).
+ */
+function advanceDeletion(db: MockDb, profile: RequirementProfile): boolean {
+  if (profile.status !== 'DELETING' || profile.delete_stalled) return false;
+  const items = db.requirements.filter((item) => profileOf(item) === profile.id);
+  const deletable = items.filter((item) => !hasAnswers(db, item.id));
+  if (items.length === 0) {
+    db.requirementProfiles = db.requirementProfiles.filter((item) => item.id !== profile.id);
+    return true;
+  }
+  if (deletable.length === 0) return false;
+  const step = new Set(deletable.slice(0, MOCK_DELETE_STEP).map((item) => item.id));
+  db.requirements = db.requirements.filter((item) => !step.has(item.id));
+  profile.delete_updated_at = utcNowIso();
+  return false;
 }
 
 /** Like the `answer_count` of the requirement: whether an exam has an answer for it. */
@@ -1826,8 +1897,9 @@ export function createHandlers({
       return HttpResponse.json({ ...profile }, { status: 202 });
     }),
 
-    // Like `get_profile`: 404 for an id that is not a profile. A copy going on advances one
-    // step on each read, as the background copy would between two rereads of the screen.
+    // Like `get_profile`: 404 for an id that is not a profile. A copy or a deletion going on
+    // advances one step on each read, as the background function would between two rereads of
+    // the screen; the read after the last items of a deletion finds the profile gone (404).
     http.get(url('/requirement-profiles/:id'), ({ request, params }) => {
       const claims = claimsFrom(request);
       if (!claims) return unauthorized();
@@ -1836,7 +1908,38 @@ export function createHandlers({
       const profile = findProfile(db, id);
       if (!profile) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
       advanceCopy(db, profile);
+      if (advanceDeletion(db, profile)) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
       return HttpResponse.json({ ...profile });
+    }),
+
+    // Like `delete_profile` (#144): examiners only (the master too); 404 of an empty or too long
+    // id (no read); 403 for the main one, for everyone; 404 of the profile; then, for a profile
+    // not being deleted yet, the 409s of `deletionRefusal` (its copy going on, a copy made from
+    // it, an event that uses it), and the deletion starts (`startDeletion`): 202 with the profile
+    // `DELETING`. Again on a profile being deleted: 202 as it is or, stalled, resumed (a new sign
+    // of life, and it advances on each read again).
+    http.delete(url('/requirement-profiles/:id'), ({ request, params }) => {
+      const claims = claimsFrom(request);
+      if (!claims) return unauthorized();
+      if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
+      const id = typeof params.id === 'string' ? params.id : '';
+      if (!id || new TextEncoder().encode(id).length > MAX_PATH_ID_BYTES) {
+        return errorResponse(404, MSG_PROFILE_NOT_FOUND);
+      }
+      if (id === MAIN_PROFILE_ID) return errorResponse(403, MSG_MAIN_PROFILE_DELETE);
+      const profile = db.requirementProfiles.find((item) => item.id === id);
+      if (!profile) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
+      if (profile.status === 'DELETING') {
+        if (profile.delete_stalled) {
+          profile.delete_stalled = false;
+          profile.delete_updated_at = utcNowIso();
+        }
+        return HttpResponse.json({ ...profile }, { status: 202 });
+      }
+      const refusal = deletionRefusal(db, profile);
+      if (refusal) return refusal;
+      startDeletion(db, profile);
+      return HttpResponse.json({ ...profile }, { status: 202 });
     }),
 
     http.get(url('/settings'), ({ request }) => {

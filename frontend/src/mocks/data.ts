@@ -352,7 +352,18 @@ export const showcaseMockStudents: readonly MockStudent[] = [
 export const MOCK_EVENT_IDS = {
   open: '5e1b7c2a-3d4f-4a6b-8c9d-0e1f2a3b4c01',
   closed: '5e1b7c2a-3d4f-4a6b-8c9d-0e1f2a3b4c02',
+  /** "Exame de verão/2026", with "Perfil do Sensei" (`profileInUse`, #144). */
+  profileInUse: '5e1b7c2a-3d4f-4a6b-8c9d-0e1f2a3b4c03',
 } as const;
+
+/**
+ * An event as stored: `profile_id` is the requirement profile of its exam sheets (#144, the API
+ * sends it on every event); absent, the main one, as an event saved before the profiles. Only the
+ * deletion of a profile reads it here (an event that uses a profile keeps it, RN017).
+ */
+export interface MockEvent extends ExamEvent {
+  profile_id?: string;
+}
 
 /** One open and one closed event, most recent first (the order of `GET /events`). */
 export const initialMockEvents: readonly ExamEvent[] = [
@@ -528,6 +539,12 @@ export const MOCK_PROFILE_IDS = {
 /** Items copied by each `GET /requirement-profiles/{id}` of a copy going on (not stalled). */
 export const MOCK_COPY_STEP = 8;
 
+/**
+ * Items deleted by each `GET /requirement-profiles/{id}` of a deletion going on (not stalled,
+ * #144): "Perfil do Sensei" leaves the list on the 4th read, "Perfil de verão" on the 2nd.
+ */
+export const MOCK_DELETE_STEP = 8;
+
 /** Items of "Perfil de verão" already copied when the simulation starts. */
 const MOCK_COPYING_START = MOCK_COPY_STEP;
 
@@ -582,6 +599,20 @@ export const initialMockProfiles: readonly RequirementProfile[] = [
     delete_stalled: false,
   },
 ];
+
+/**
+ * A closed event without exams whose sheets use "Perfil do Sensei" (`profileInUse`): the profile
+ * is not deleted while the event uses it (RN017, 409).
+ */
+const profileInUseEvent: MockEvent = {
+  id: MOCK_EVENT_IDS.profileInUse,
+  name: 'Exame de verão/2026',
+  exam_date: '2026-01-24',
+  status: 'CLOSED',
+  created_at: '2026-01-05T12:00:00+00:00',
+  updated_at: '2026-01-25T12:00:00+00:00',
+  profile_id: MOCK_PROFILE_IDS.ready,
+};
 
 /** The items of the other profiles: all of the ready one, the first ones of the copying one. */
 const initialProfileItems: readonly Requirement[] = [
@@ -669,12 +700,17 @@ export interface MockDb {
   logos: Partial<Record<LogoSlot, MockLogo>>;
   belts: Belt[];
   students: MockStudent[];
-  events: ExamEvent[];
+  events: MockEvent[];
   exams: Exam[];
   /** The items of every profile (`profile_id`). */
   requirements: Requirement[];
   /** The profiles other than the main one, which is not stored (as in the API). */
   requirementProfiles: RequirementProfile[];
+  /**
+   * The next deletion of a profile starts stalled, as when the API cannot start the background
+   * deletion (202 with `delete_stalled`, #144); once only (`stalledDeletion`).
+   */
+  stallNextDeletion?: boolean;
   answers: MockAnswer[];
   examiners: Examiner[];
 }
@@ -711,6 +747,18 @@ export interface MockDbOptions {
    * the limit: "Novo perfil" shows why it is not offered.
    */
   stalledCopy?: boolean;
+  /**
+   * With `requirementProfiles`: a third event, closed and without exams, uses "Perfil do Sensei"
+   * (`profileInUseEvent`, #144): "Excluir" on it gets the 409 of RN017 until the event is
+   * deleted. On in the browser simulated mode, where "Perfil de verão" (its copy stalled) is the
+   * one that may be deleted, which frees a place for "Novo perfil".
+   */
+  profileInUse?: boolean;
+  /**
+   * The first deletion of a profile starts stalled ("Exclusão parada", with "Retomar exclusão",
+   * #144); resumed, it goes on as any (a step on each read). On in the browser simulated mode.
+   */
+  stalledDeletion?: boolean;
 }
 
 /** Carla's exam in progress in the open event (`closingDemo`): no mark yet. */
@@ -737,6 +785,8 @@ export function createMockDb({
   closingDemo = false,
   requirementProfiles = false,
   stalledCopy = false,
+  profileInUse = false,
+  stalledDeletion = false,
 }: MockDbOptions = {}): MockDb {
   const students = (
     includeShowcase ? [...initialMockStudents, ...showcaseMockStudents] : initialMockStudents
@@ -761,7 +811,10 @@ export function createMockDb({
     logos: {},
     belts: mockBelts.map((belt) => ({ ...belt })),
     students: students.map(copy),
-    events: initialMockEvents.map((event) => ({ ...event })),
+    events: [
+      ...initialMockEvents,
+      ...(requirementProfiles && profileInUse ? [profileInUseEvent] : []),
+    ].map((event) => ({ ...event })),
     exams: exams.map((item) => ({ ...item })),
     requirements: [...mockRequirements, ...(requirementProfiles ? initialProfileItems : [])].map(
       (item) => ({ ...item }),
@@ -772,6 +825,7 @@ export function createMockDb({
           copy_stalled: stalledCopy && profile.id === MOCK_PROFILE_IDS.copying,
         }))
       : [],
+    stallNextDeletion: stalledDeletion,
     answers: initialAnswers(exams),
     examiners: mockExaminers.map((item) => ({ ...item })),
   };

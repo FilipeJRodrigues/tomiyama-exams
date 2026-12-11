@@ -12,11 +12,14 @@ import {
   useCreateRequirement,
   useCreateRequirementProfile,
   useDeleteRequirement,
+  useDeleteRequirementProfile,
   useRenameRequirementProfile,
   useRequirementProfileReread,
   useRequirementProfiles,
   useRequirements,
   useResumeRequirementProfileCopy,
+  useResumeRequirementProfileDeletion,
+  useSessionDeletions,
   useUpdateRequirement,
 } from '../../api/queries';
 import {
@@ -39,6 +42,7 @@ import { sortBelts } from '../belts/beltText';
 import { focusIfLost } from '../exam/focus';
 import { LoadError, LoadingState } from '../students/screenStates';
 import { useRetryFocus } from '../students/useRetryFocus';
+import { DeleteProfileDialog, type DeleteProfileState } from './DeleteProfileDialog';
 import { DeleteRequirementDialog } from './DeleteRequirementDialog';
 import { NewProfileDialog, type NewProfileState } from './NewProfileDialog';
 import { ProfileActions } from './ProfileActions';
@@ -48,10 +52,18 @@ import { RequirementForm } from './RequirementForm';
 import { RequirementsCards, RequirementsTable } from './RequirementsList';
 import {
   MAX_REQUIREMENT_PROFILES,
+  RESUME_COPY_FAILURE_TITLE,
+  RESUME_DELETION_FAILURE_TITLE,
+  canDelete,
   canRename,
   copyResumedNotice,
+  deletionResumedNotice,
+  deletionStartedNotice,
+  isProfileMoving,
   profileCreatedNotice,
+  profileDeletedNotice,
   profileRenamedNotice,
+  profileState,
   readOnlyReason,
 } from './profileText';
 import {
@@ -98,10 +110,15 @@ interface DeleteState {
   opened: boolean;
 }
 
-/** A refusal of "Retomar cópia", shown while the profile it is about is the one shown. */
+/**
+ * A refusal of "Retomar cópia" or "Retomar exclusão", shown while the profile it is about is the
+ * one shown.
+ */
 interface ResumeRefusal {
   profileId: string;
   error: unknown;
+  /** "Não foi possível retomar a cópia" or "… a exclusão". */
+  title: string;
 }
 
 interface FiltersProps {
@@ -144,16 +161,21 @@ function Filters({ belts, beltId, kind, onBelt, onKind }: FiltersProps) {
  * #144) and one belt in sheet order, filtered by belt (default Branca/Cinza) and kind, with
  * create, edit and delete dialogs (RN017, checked by the API; its messages are shown as they
  * come). The main profile is read only for who is not the admin master, and a profile copying
- * or being deleted for everyone; a copy going on is read again every few seconds. Any examiner
- * creates a profile ("Novo perfil", up to 3 in all) and resumes a stalled copy ("Retomar
- * cópia"); the screen then shows the profile, copying. Any examiner renames the profile shown
- * when it is not the main one nor being deleted ("Renomear"), also while it copies.
+ * or being deleted for everyone; a copy or a deletion going on is read again every few seconds.
+ * Any examiner creates a profile ("Novo perfil", up to 3 in all) and resumes a stalled copy
+ * ("Retomar cópia"); the screen then shows the profile, copying. Any examiner renames the profile
+ * shown when it is not the main one nor being deleted ("Renomear"), also while it copies, and
+ * deletes it when it is not the main one, ready or with its copy stalled ("Excluir", #144 step
+ * 4c-2): the profile stays shown, "Excluindo…", until it leaves the list (a 404), and then the
+ * screen goes back to the main one with the notice that it was deleted; a stalled deletion is
+ * resumed ("Retomar exclusão").
  */
 export function RequirementsPage() {
   const { user } = useAuth();
   const isMaster = user?.isMaster ?? false;
   const belts = useBelts();
   const profiles = useRequirementProfiles();
+  const deletionOf = useSessionDeletions();
   const isMobile = useMediaQuery(MOBILE_QUERY, false, { getInitialValueInEffect: false });
   const [chosenProfileId, setChosenProfileId] = useState<string>(MAIN_PROFILE_ID);
   /** The chosen profile went away: the notice, until another profile is chosen or it closes. */
@@ -172,20 +194,25 @@ export function RequirementsPage() {
   // its list or of its reread takes it out, see `useRequirements`). The screen goes back to the
   // main one for good, with the notice: a late list that still has it does not bring it back.
   // A notice about that profile ("Requisito criado.", the end of its copy) goes with it: the
-  // screen shows the main one now. (Profiles not there at all, as while they load again after
+  // screen shows the main one now. When this session asked for the deletion (its 202, or the 404
+  // of "Retomar exclusão"), the profile went away as asked: the notice says it was deleted, a
+  // success, instead of the warning. (Profiles not there at all, as while they load again after
   // the cache was emptied, are not proof of anything: the main one is shown meanwhile.)
   if (
     profiles.data !== undefined &&
     chosenProfile === undefined &&
     chosenProfileId !== MAIN_PROFILE_ID
   ) {
+    const deleted = deletionOf(chosenProfileId);
     setChosenProfileId(MAIN_PROFILE_ID);
-    setProfileGone(true);
-    setNotice(null);
+    setProfileGone(deleted === undefined);
+    setNotice(deleted === undefined ? null : profileDeletedNotice(deleted));
   }
   const profile = chosenProfile ?? mainProfile;
   const editable = readOnlyReason(profile, isMaster) === null;
-  useRequirementProfileReread(profile.id, profile.status === 'COPYING' && !profile.copy_stalled);
+  // While its copy or its deletion goes on: the progress, the end of the copy, the 404 at the
+  // end of the deletion.
+  useRequirementProfileReread(profile.id, isProfileMoving(profile));
   const requirements = useRequirements(
     { profile_id: profile.id, belt_id: beltId, kind: kind ?? undefined },
     !!beltId,
@@ -242,9 +269,12 @@ export function RequirementsPage() {
   const resumeButtonRef = useRef<HTMLButtonElement>(null);
   /** The dialog created the profile: once it is gone, the focus goes to the select. */
   const profileCreated = useRef(false);
-  /** "Retomar cópia" got its answer: a lost focus goes back to it (or to the select). */
+  /**
+   * "Retomar cópia" (or "Retomar exclusão", the same button ref) got its answer: a lost focus
+   * goes back to it (or to the select).
+   */
   const resumeSettled = useRef(false);
-  /** Whether "Retomar cópia" was on the screen at the last render. */
+  /** Whether "Retomar cópia" or "Retomar exclusão" was on the screen at the last render. */
   const resumeShown = useRef(false);
   /** The profile shown at the last render: the answer of a resume may come after a change. */
   const shownNow = useRef(profile.id);
@@ -255,12 +285,23 @@ export function RequirementsPage() {
   const renameLock = useSendLock();
   const renameButtonRef = useRef<HTMLButtonElement>(null);
   const renameRef = useRef<HTMLDivElement>(null);
+
+  const removeProfile = useDeleteRequirementProfile();
+  const resumeDeletion = useResumeRequirementProfileDeletion();
+  const [profileDeletion, setProfileDeletion] = useState<DeleteProfileState | null>(null);
+  /** One `DELETE` at a time from the dialog: a double click or Enter twice sends one. */
+  const profileDeletionLock = useSendLock();
+  /** One "Retomar exclusão" at a time: a double click sends one request. */
+  const resumeDeletionLock = useSendLock();
+  const profileDeleteButtonRef = useRef<HTMLButtonElement>(null);
+  const profileDeletionRef = useRef<HTMLDivElement>(null);
   /**
    * A dialog that keeps the focus while it is on the screen, and gives it back when it closes:
-   * a change of the profile shown meanwhile (the profile gone after a 404 of the rename) does not
-   * take a focus lost inside it (a button disabled while sending) to the page behind it.
+   * a change of the profile shown meanwhile (the profile gone after a 404 of the rename or of the
+   * deletion, the profile being deleted after the 202) does not take a focus lost inside it (a
+   * button disabled while sending) to the page behind it.
    */
-  const holdsFocus = renaming !== null;
+  const holdsFocus = renaming !== null || profileDeletion !== null;
 
   const saving = create.isPending || update.isPending;
   const beltsById = new Map((belts.data ?? []).map((belt) => [belt.id, belt]));
@@ -275,11 +316,11 @@ export function RequirementsPage() {
     shownNow.current = profile.id;
   });
 
-  // "Retomar cópia" got its answer (its button was disabled while it went, and a browser takes the
-  // focus away from it), or it went away with the focus on it (the copy goes on again, ended, or
-  // the profile is being deleted or gone): a lost focus goes back to it, or else to the select,
-  // which says the profile's state (§ 6.7). Before the effect below, which would take it to the
-  // title.
+  // "Retomar cópia" or "Retomar exclusão" got its answer (its button was disabled while it went,
+  // and a browser takes the focus away from it), or it went away with the focus on it (the copy
+  // or the deletion goes on again, the copy ended, the profile is being deleted or gone): a lost
+  // focus goes back to it, or else to the select, which says the profile's state (§ 6.7). Before
+  // the effect below, which would take it to the title.
   useEffect(() => {
     const shown = resumeButtonRef.current !== null;
     const left = resumeShown.current && !shown;
@@ -292,15 +333,18 @@ export function RequirementsPage() {
 
   // The list, its row buttons and "Novo requisito" change with the profile shown and with what
   // it allows (another profile chosen, the chosen one gone, a copy that ended, a deletion that
-  // started): a focus lost with them goes to the title (§ 6.7). Only on such a change, never on
-  // the first load; a focus the user has elsewhere (the select) stays.
+  // started): a focus lost with them goes to the title (§ 6.7). When the profile that left is
+  // one this session deleted, it goes to the select instead, which says the profile shown now.
+  // Only on such a change, never on the first load; a focus the user has elsewhere (the select)
+  // stays.
   const shownProfile = useRef<ShownProfile>({ id: profile.id, editable });
   useEffect(() => {
     const before = shownProfile.current;
     if (before.id === profile.id && before.editable === editable) return;
     shownProfile.current = { id: profile.id, editable };
     if (holdsFocus) return;
-    focusIfLost(titleRef.current);
+    const deletedHere = before.id !== profile.id && deletionOf(before.id) !== undefined;
+    focusIfLost(deletedHere ? [profileSelectRef.current, titleRef.current] : titleRef.current);
   });
 
   const chooseProfile = (profileId: string) => {
@@ -416,12 +460,80 @@ export function RequirementsPage() {
       // profile away), and "Retomar cópia" stays while the copy is stalled (a 503): a new try may
       // go.
       onError: (error) => {
-        setResumeRefusal({ profileId, error });
+        setResumeRefusal({ profileId, error, title: RESUME_COPY_FAILURE_TITLE });
       },
       onSettled: () => {
         resumeLock.release();
         resumeSettled.current = true;
       },
+    });
+  };
+
+  /** "Retomar exclusão": the same `DELETE` again, for a stalled deletion. */
+  const resumeProfileDeletion = () => {
+    if (resumeDeletion.isPending || !resumeDeletionLock.take()) return;
+    const profileId = profile.id;
+    setNotice(null);
+    setResumeRefusal(null);
+    resumeDeletion.mutate(profileId, {
+      onSuccess: (resumed) => {
+        if (shownNow.current === profileId) setNotice(deletionResumedNotice(resumed));
+      },
+      // The API message stays under the select (the profiles reload on a 409), and "Retomar
+      // exclusão" stays while the deletion is stalled (a 503): a new try may go. A 404 is the end
+      // of the deletion: the profile goes away, with the notice that it was deleted.
+      onError: (error) => {
+        setResumeRefusal({ profileId, error, title: RESUME_DELETION_FAILURE_TITLE });
+      },
+      onSettled: () => {
+        resumeDeletionLock.release();
+        resumeSettled.current = true;
+      },
+    });
+  };
+
+  const openProfileDeletion = () => {
+    removeProfile.reset();
+    profileDeletionLock.release();
+    openings.current += 1;
+    setProfileDeletion({ profile, opened: true, key: openings.current });
+  };
+
+  const closeProfileDeletion = () => {
+    // Nothing closes the dialog while the `DELETE` is on its way.
+    if (profileDeletionLock.held() || removeProfile.isPending) return;
+    setProfileDeletion((current) => current && { ...current, opened: false });
+  };
+
+  /**
+   * The dialog is gone: the focus goes back to "Excluir", or, when it is no longer offered (the
+   * deletion started, the profile gone or copying again), to the select, which says the profile
+   * shown and its state.
+   */
+  const profileDeletionClosed = () => {
+    profileDeletionLock.closed();
+    setProfileDeletion(null);
+    focusIfLost([profileDeleteButtonRef.current, profileSelectRef.current, titleRef.current], {
+      leaving: [profileDeletionRef.current],
+    });
+  };
+
+  const confirmProfileDeletion = () => {
+    if (!profileDeletion || removeProfile.isPending || !profileDeletionLock.take()) return;
+    const profileId = profileDeletion.profile.id;
+    removeProfile.mutate(profileId, {
+      onSuccess: (deleted) => {
+        // No new `DELETE` while the dialog fades out: until `profileDeletionClosed`.
+        profileDeletionLock.keepUntilClosed();
+        // The profile stays chosen, "Excluindo…" (or "Exclusão parada"), read only.
+        if (shownNow.current === profileId) {
+          setNotice(deletionStartedNotice(deleted));
+          setResumeRefusal(null);
+        }
+        setProfileDeletion((current) => current && { ...current, opened: false });
+      },
+      // The dialog stays open with the API message (a new try may go, or only "Fechar").
+      onError: profileDeletionLock.release,
     });
   };
 
@@ -571,6 +683,7 @@ export function RequirementsPage() {
     content = <Text>Nenhuma faixa cadastrada.</Text>;
   } else {
     const refused = resumeRefusal !== null && resumeRefusal.profileId === profile.id;
+    const resumeRequest = profileState(profile) === 'deleteStalled' ? resumeDeletion : resumeCopy;
     picker = (
       <ProfilePicker
         profiles={profileOptions}
@@ -579,7 +692,8 @@ export function RequirementsPage() {
         onChange={chooseProfile}
         selectRef={profileSelectRef}
         onResume={resume}
-        resuming={resumeCopy.isPending && resumeCopy.variables === profile.id}
+        onResumeDeletion={resumeProfileDeletion}
+        resuming={resumeRequest.isPending && resumeRequest.variables === profile.id}
         resumeRef={resumeButtonRef}
         loadError={
           profiles.data === undefined &&
@@ -601,7 +715,7 @@ export function RequirementsPage() {
             variant="light"
             role="alert"
             icon={<IconAlertCircle aria-hidden />}
-            title="Não foi possível retomar a cópia"
+            title={resumeRefusal.title}
             withCloseButton
             closeButtonLabel="Fechar aviso"
             onClose={closeResumeRefusal}
@@ -616,6 +730,8 @@ export function RequirementsPage() {
             newButtonRef={newProfileButtonRef}
             onRename={canRename(profile) ? openRename : undefined}
             renameButtonRef={renameButtonRef}
+            onDelete={canDelete(profile) ? openProfileDeletion : undefined}
+            deleteButtonRef={profileDeleteButtonRef}
           />
         )}
       </ProfilePicker>
@@ -764,6 +880,16 @@ export function RequirementsPage() {
         onSubmit={submitRename}
         onClose={closeRename}
         onClosed={renameClosed}
+      />
+      <DeleteProfileDialog
+        ref={profileDeletionRef}
+        state={profileDeletion}
+        fullScreen={isMobile}
+        deleting={removeProfile.isPending}
+        error={removeProfile.error}
+        onConfirm={confirmProfileDeletion}
+        onClose={closeProfileDeletion}
+        onClosed={profileDeletionClosed}
       />
       <DeleteRequirementDialog
         ref={deleteRef}
