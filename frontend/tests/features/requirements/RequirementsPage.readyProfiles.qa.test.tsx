@@ -82,9 +82,12 @@ function windowRefocus() {
   });
 }
 
-/** The clock of the reread, moved only by `passTime` (the answers stay on real time). */
+/**
+ * The clock of the reread, moved only by `passTime` (the answers stay on real time), with
+ * `performance`, the clock of the records of the profiles (`profileClock`).
+ */
 function holdClock() {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date', 'performance'] });
 }
 
 function passTime(ms: number) {

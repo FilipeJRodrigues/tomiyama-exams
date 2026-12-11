@@ -704,6 +704,13 @@ export interface MockDbOptions {
    * deploy, where only the main one exists).
    */
   requirementProfiles?: boolean;
+  /**
+   * With `requirementProfiles`: the copy of "Perfil de verão" starts stalled ("Cópia parada", with
+   * "Retomar cópia", #144). On in the browser simulated mode; resumed there, it goes on as the
+   * copy of any profile (a step on each read). With the main one, the simulated profiles are 3,
+   * the limit: "Novo perfil" shows why it is not offered.
+   */
+  stalledCopy?: boolean;
 }
 
 /** Carla's exam in progress in the open event (`closingDemo`): no mark yet. */
@@ -729,6 +736,7 @@ export function createMockDb({
   senseiId = 'mock-examiner-2',
   closingDemo = false,
   requirementProfiles = false,
+  stalledCopy = false,
 }: MockDbOptions = {}): MockDb {
   const students = (
     includeShowcase ? [...initialMockStudents, ...showcaseMockStudents] : initialMockStudents
@@ -759,7 +767,10 @@ export function createMockDb({
       (item) => ({ ...item }),
     ),
     requirementProfiles: requirementProfiles
-      ? initialMockProfiles.map((profile) => ({ ...profile }))
+      ? initialMockProfiles.map((profile) => ({
+          ...profile,
+          copy_stalled: stalledCopy && profile.id === MOCK_PROFILE_IDS.copying,
+        }))
       : [],
     answers: initialAnswers(exams),
     examiners: mockExaminers.map((item) => ({ ...item })),

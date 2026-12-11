@@ -1,0 +1,51 @@
+/*
+ * The profile select and the state of the profile it shows (§ 6.5, #144): the seal, "Retomar
+ * cópia" beside it while the copy is stalled, and the lock with the reason. The seal and the
+ * reason are the select's description (a screen reader says them with the select); the button
+ * is not part of it (said as a state, it would lose its role), so it comes right after the
+ * select in the page (`inputContainer`), and these rules put it on the line of the state, beside
+ * the seal, as before.
+ *
+ * The wrapper of the select is a wrapping row in which the label and the select take a line
+ * each. The description lends its seal and reason to that row (`display: contents`: its box is
+ * gone, its text still inherits its color and size, and it still describes the select), in the
+ * order seal, button, reason; on a narrow screen (390 px, zoom of 200%) they wrap.
+ */
+.picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--mantine-spacing-sm);
+}
+
+/* The label and the select (and the error, if any): a line each. */
+.picker > * {
+  flex: 0 0 100%;
+}
+
+.picker > .state {
+  display: contents;
+}
+
+.seal,
+.picker > .resume,
+.reason {
+  margin-top: var(--mantine-spacing-xs);
+}
+
+.seal {
+  flex: none;
+  order: 1;
+}
+
+.picker > .resume {
+  flex: none;
+  order: 2;
+}
+
+/* The reason wraps inside its own box (`min-width: 0`), after the seal and the button. */
+.reason {
+  flex: 0 1 auto;
+  order: 3;
+  min-width: 0;
+}

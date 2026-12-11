@@ -340,6 +340,16 @@ export interface RequirementProfile {
 }
 
 /**
+ * Body of `POST /requirement-profiles` (§ 6.5, #144): the name (trimmed by the API, up to 60
+ * characters, unique among the profiles without case and accents) and the profile to copy
+ * (absent: the main one; it must be ready).
+ */
+export interface RequirementProfileCreateInput {
+  name: string;
+  source_profile_id?: string;
+}
+
+/**
  * The main profile as the API sends it (`backend/README.md`): fixed id and name, always ready,
  * never renamed nor deleted. The screen counts on it before the list of profiles comes.
  */

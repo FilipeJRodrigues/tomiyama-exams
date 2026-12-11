@@ -26,6 +26,26 @@ export const COPYING_READ_ONLY = 'Somente leitura até o fim da cópia.';
 /** Why a profile being deleted is read only (§ 3.2.1). */
 export const DELETING_READ_ONLY = 'Somente leitura: o perfil está sendo excluído.';
 
+/**
+ * The most profiles there may be, the main one included (§ 3.2.1, `MAX_PROFILES` of the API). A
+ * list of profiles that long means "Novo perfil" would be refused: the screen says so up front.
+ * The API still decides: a list out of date gets its 409 in the dialog.
+ */
+export const MAX_REQUIREMENT_PROFILES = 3;
+/** Why "Novo perfil" is not offered with 3 profiles: the 409 of the API, word for word (§ 6.5). */
+export const PROFILE_LIMIT_REASON =
+  'Limite de 3 perfis de requisitos atingido. Exclua um perfil para criar outro.';
+
+/** The notice once "Novo perfil" worked: the screen shows the new profile, copying. */
+export function profileCreatedNotice(profile: RequirementProfile): string {
+  return `Perfil “${profile.name}” criado.`;
+}
+
+/** The notice once "Retomar cópia" worked: the copy goes on again. */
+export function copyResumedNotice(profile: RequirementProfile): string {
+  return `Cópia do perfil “${profile.name}” retomada.`;
+}
+
 /** "Copiando… (300 de 692)"; only "Copiando…" while the API has no progress yet. */
 export function copyingLabel(profile: RequirementProfile): string {
   const { copied_items: copied, total_items: total } = profile;

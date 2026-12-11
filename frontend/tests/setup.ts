@@ -13,6 +13,11 @@ vi.mock('../src/features/exam/markRetry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/features/exam/markRetry')>()),
   waitForRetry: controlledWaitForRetry,
 }));
+// The same for the waits before a profile just created that answered 404 is read again (#144).
+vi.mock('../src/api/recentProfiles', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/api/recentProfiles')>()),
+  waitBeforeProfileRead: controlledWaitForRetry,
+}));
 
 // findBy*/waitFor waited only 1 s by default, which is not enough when the
 // machine or CI is under load.
