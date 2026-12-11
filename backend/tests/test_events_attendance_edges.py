@@ -94,7 +94,6 @@ def test_rn016_leap_day_exam_date(aws: None) -> None:
 @pytest.mark.parametrize(
     "body",
     [
-        {"exam_date": "2027-03-13"},
         {"name": "", "exam_date": "2027-03-13"},
         {"name": "a", "exam_date": "2027-03-14"},
         {"name": "a", "exam_date": "bad"},
@@ -112,6 +111,34 @@ def test_rn016_update_rejects_malformed_fields_without_saving(
     assert r["statusCode"] == 400, (body, r["body"])
     stored = event_repo.get_event(ev.id)
     assert stored == ev
+
+
+@pytest.mark.parametrize("status", [EventStatus.OPEN, EventStatus.CLOSED], ids=["open", "closed"])
+def test_rn016_update_with_only_the_same_exam_date_keeps_name_and_status(
+    aws: None, status: EventStatus
+) -> None:
+    # The name is optional in the PUT since #221 (decision of 2026-12-11): a
+    # body with only the same date (it used to be a 400 for the missing name)
+    # is accepted and changes neither the name nor the status.
+    ev = _event(status=status)
+    r = event_handlers.update_event(
+        api_event(EXAMINER, path={"id": ev.id}, body={"exam_date": "2027-03-13"}), None
+    )
+    assert r["statusCode"] == 200, r["body"]
+    answered = response_json(r)
+    assert (answered["name"], answered["status"], answered["exam_date"]) == (
+        "Exame",
+        status.value,
+        "2027-03-13",
+    )
+    stored = event_repo.get_event(ev.id)
+    assert stored is not None
+    assert (stored.name, stored.status, stored.exam_date, stored.profile_id) == (
+        ev.name,
+        ev.status,
+        ev.exam_date,
+        ev.profile_id,
+    )
 
 
 def test_rn016_update_blank_exam_date_keeps_date(aws: None) -> None:

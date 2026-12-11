@@ -9,7 +9,9 @@
   ``exam_date`` is immutable; ``profile_id`` changes only while the event has
   no exams. An edit that keeps the status read (open or closed, with or
   without a change of profile) is written only while the event still has
-  that status (#198, #212).
+  that status (#198, #212). Every field is optional: without ``name``, the
+  stored name is kept and not written, so closing or reopening from the list
+  keeps a rename by another examiner (decision of 2026-12-11, #221).
 - ``DELETE /events/{id}``: remove an event without exams.
 - ``POST /events/{id}/close``: close an open event removing, in the same
   transaction, the attendances of its exams in progress, listed exactly in
@@ -103,7 +105,18 @@ def _ensure_no_exam_in_progress(event_id: str) -> None:
     event_rules.ensure_can_close(exam_rules.count_in_progress(exams))
 
 
-def _close_event(updated: ExamEvent) -> None:
+def _name_option(keep_name: bool) -> dict[str, bool]:
+    """The ``keep_name`` option of the event's write, given only when True (RN016, #221).
+
+    Without ``name`` in the body, the write leaves the stored name as it is,
+    even one renamed by another examiner after this request read the event.
+    With the name, the repository is called exactly as before #221 (the
+    tests that wrap these writes rely on that call).
+    """
+    return {"keep_name": True} if keep_name else {}
+
+
+def _close_event(updated: ExamEvent, keep_name: bool) -> None:
     """Write the edit that takes the event from open to closed, without exams in progress.
 
     ``exam_count`` and ``exam_removals`` are read before the exams are
@@ -122,7 +135,7 @@ def _close_event(updated: ExamEvent) -> None:
     """
     counters = event_repo.get_exam_counters(updated.id)
     _ensure_no_exam_in_progress(updated.id)
-    if event_repo.close_event(updated, counters):
+    if event_repo.close_event(updated, counters, **_name_option(keep_name)):
         return
     _ensure_no_exam_in_progress(updated.id)
     # A counter moved, or a transaction kept holding the event, but nothing
@@ -131,7 +144,7 @@ def _close_event(updated: ExamEvent) -> None:
     raise ConflictError(MSG_EVENT_TRY_AGAIN)
 
 
-def _keep_closed(updated: ExamEvent) -> None:
+def _keep_closed(updated: ExamEvent, keep_name: bool) -> None:
     """Write an edit of a closed event that keeps it closed (renaming an old event; #198).
 
     Accepted even with exams in progress from before #198, so they are not
@@ -147,11 +160,11 @@ def _keep_closed(updated: ExamEvent) -> None:
         NotFoundError: If the event was deleted meanwhile.
         ServiceUnavailableError: If the write or the re-read kept throttling (503).
     """
-    if not event_repo.save_closed_event(updated):
+    if not event_repo.save_closed_event(updated, **_name_option(keep_name)):
         raise ConflictError(MSG_EVENT_TRY_AGAIN)
 
 
-def _keep_open(updated: ExamEvent) -> None:
+def _keep_open(updated: ExamEvent, keep_name: bool) -> None:
     """Write an edit of an open event that keeps it open (renaming; RN016, #212).
 
     The write is conditioned on the event still being open: if another
@@ -168,11 +181,11 @@ def _keep_open(updated: ExamEvent) -> None:
         NotFoundError: If the event was deleted meanwhile.
         ServiceUnavailableError: If the write or the re-read kept throttling (503).
     """
-    if not event_repo.save_open_event(updated):
+    if not event_repo.save_open_event(updated, **_name_option(keep_name)):
         raise ConflictError(MSG_EVENT_TRY_AGAIN)
 
 
-def _change_profile(existing: ExamEvent, updated: ExamEvent) -> None:
+def _change_profile(existing: ExamEvent, updated: ExamEvent, keep_name: bool) -> None:
     """Write an edit that changes the event's profile (the caller checked the new one).
 
     Keeping the status read, the write is conditioned on the event still
@@ -192,9 +205,9 @@ def _change_profile(existing: ExamEvent, updated: ExamEvent) -> None:
         ServiceUnavailableError: If the write or a re-read kept throttling (503).
     """
     if updated.status == existing.status:
-        event_repo.change_event_profile(updated)
+        event_repo.change_event_profile(updated, **_name_option(keep_name))
     else:
-        event_repo.change_event_profile_and_status(updated)
+        event_repo.change_event_profile_and_status(updated, **_name_option(keep_name))
 
 
 @api_handler
@@ -236,11 +249,18 @@ def update_event(event: Event, context: Any) -> Response:
     #198); that refusal comes after the profile's. An edit that keeps the
     status read is refused with 409 "try again" if another examiner changed
     it meanwhile (#212); reopening is written whatever the stored status is.
+
+    ``name`` is optional (#221): without it, the stored name is kept and
+    none of the writes writes it. The answer is the event as the request
+    built it, so its ``name`` is the one read at the start of the request,
+    which a rename written in between makes old (as in #162).
     """
     user = current_user(event)
     require_examiner(user)
     existing = _get_or_404(path_param(event, "id", not_found=MSG_EVENT_NOT_FOUND))
-    updated = event_rules.update_event(existing, json_body(event), now_iso=dates.utc_now_iso())
+    payload = json_body(event)
+    updated = event_rules.update_event(existing, payload, now_iso=dates.utc_now_iso())
+    keep_name = not event_rules.edits_name(payload)
     if updated.profile_id != existing.profile_id:
         _check_profile(updated.profile_id)
         # Quick answer for exams already visible; the condition on
@@ -249,18 +269,18 @@ def update_event(event: Event, context: Any) -> Response:
         # covers a closing in the same request.
         if exam_repo.event_has_exams(existing.id):
             raise ConflictError(MSG_EVENT_PROFILE_LOCKED)
-        _change_profile(existing, updated)
+        _change_profile(existing, updated, keep_name)
     elif event_rules.is_closing(existing, updated):
-        _close_event(updated)
+        _close_event(updated, keep_name)
     elif not updated.is_open:
         # Closed before and after: only if it is still closed when written.
-        _keep_closed(updated)
+        _keep_closed(updated, keep_name)
     elif existing.is_open:
         # Open before and after: only if it is still open when written (#212).
-        _keep_open(updated)
+        _keep_open(updated, keep_name)
     else:
         # Reopening, asked on purpose: whatever the status is when written.
-        event_repo.save_event(updated)
+        event_repo.save_event(updated, **_name_option(keep_name))
     logger.info(
         "Event %s updated by %s (status %s, profile %s)",
         updated.id,

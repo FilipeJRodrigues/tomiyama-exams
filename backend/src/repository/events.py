@@ -70,6 +70,18 @@ rules are kept by the writes themselves, not by an earlier read (#144):
   (``closing_update_item``) of the transaction that also deletes the exams
   (``repository.exams.close_event_removing``), with the same guard as the
   closing above: the event still open and both counters as read.
+- **An edit without a name keeps the stored name** (RN016, decision of
+  2026-12-11, #221). Every write of ``PUT /events/{id}`` (``save_event``,
+  ``save_open_event``, ``save_closed_event``, ``close_event``,
+  ``change_event_profile`` and ``change_event_profile_and_status``, by
+  ``UpdateItem`` or in the transaction) takes ``keep_name``: the route
+  passes it when the body has no ``name``, and the write leaves the
+  ``name`` attribute out, as every edit but the change of profile does with
+  ``profile_id``. So closing or reopening without the name (only the
+  ``status``) keeps a rename by another examiner, even one written
+  between the read and the write. The attribute is dropped from the
+  arguments, never written as None (``replace_fields`` would remove it).
+  ``closing_update_item`` never writes the name.
 """
 
 import logging
@@ -117,6 +129,7 @@ from repository.tables import (
 logger = logging.getLogger(__name__)
 
 _PROFILE_ID = "profile_id"
+_NAME = "name"
 
 _MAX_ATTEMPTS = 4
 _BACKOFF_SECONDS = 0.05
@@ -231,13 +244,14 @@ def create_event(event: ExamEvent) -> None:
         raise
 
 
-def save_event(event: ExamEvent) -> None:
+def save_event(event: ExamEvent, *, keep_name: bool = False) -> None:
     """Rewrite an existing event's attributes, keeping its ``exam_count`` and its profile.
 
     ``profile_id`` is not written (only ``change_event_profile`` writes it):
     an edit that read the event before a concurrent change of profile does
-    not undo that change, and an event with exams keeps its profile. There is
-    no condition on the stored status, so the routes use it only to reopen a
+    not undo that change, and an event with exams keeps its profile. With
+    ``keep_name``, ``name`` is not written either (#221). There is no
+    condition on the stored status, so the routes use it only to reopen a
     closed event (asked on purpose). An edit whose result is ``CLOSED`` goes
     through ``close_event`` (from open, which also checks the exams in
     progress) or ``save_closed_event`` (still closed) instead (RN016, #198),
@@ -252,6 +266,11 @@ def save_event(event: ExamEvent) -> None:
     (``_update_retrying_held``); if it persists, nothing is written and the
     answer is 409 "try again", never 500.
 
+    Args:
+        event: The event with the edit applied.
+        keep_name: Leave the stored name as it is (an edit without ``name``
+            in the body; RN016, #221).
+
     Raises:
         NotFoundError: If the event was deleted meanwhile.
         ConflictError: If a transaction kept holding the event item after
@@ -259,7 +278,10 @@ def save_event(event: ExamEvent) -> None:
         ServiceUnavailableError: If the write kept throttling (503).
     """
     refused = _update_retrying_held(
-        event.id, _rewrite_arguments(event), "attribute_exists(id)", "Event edit"
+        event.id,
+        _rewrite_arguments(event, keep_name=keep_name),
+        "attribute_exists(id)",
+        "Event edit",
     )
     if refused is None:
         return
@@ -395,24 +417,25 @@ def closing_update_item(
     }
 
 
-def close_event(event: ExamEvent, counters: ExamCounters) -> bool:
+def close_event(event: ExamEvent, counters: ExamCounters, *, keep_name: bool = False) -> bool:
     """Write the edit that closes the event, only while its exam counters are still the ones read.
 
-    The same rewrite as ``save_event`` (``profile_id`` left out), conditioned
-    on ``exam_count`` and ``exam_removals`` being those of ``counters`` (each
-    absent when None). The attendance adds 1 to ``exam_count`` in the same
-    transaction that writes the exam (RN005), and the removal of an
-    attendance subtracts 1 from it and adds 1 to ``exam_removals`` in the
-    transaction that deletes the exam (RN020): any attendance or removal
-    after the caller read the counters makes the write fail, and nothing of
-    the edit is written (RN016, #198, #199). Both are needed: with
-    ``exam_count`` alone, a removal and an attendance would bring it back
-    to the value read (see the module docstring). A transaction holding the
-    event item is handled by ``_guarded_rewrite``.
+    The same rewrite as ``save_event`` (``profile_id`` left out, and ``name``
+    with ``keep_name``), conditioned on ``exam_count`` and ``exam_removals``
+    being those of ``counters`` (each absent when None). The attendance adds
+    1 to ``exam_count`` in the same transaction that writes the exam
+    (RN005), and the removal of an attendance subtracts 1 from it and adds 1
+    to ``exam_removals`` in the transaction that deletes the exam (RN020):
+    any attendance or removal after the caller read the counters makes the
+    write fail, and nothing of the edit is written (RN016, #198, #199).
+    Both are needed: with ``exam_count`` alone, a removal and an attendance
+    would bring it back to the value read (see the module docstring). A
+    transaction holding the event item is handled by ``_guarded_rewrite``.
 
     Args:
         event: The event with the edit applied (status ``CLOSED``).
         counters: ``get_exam_counters`` read before the exams were counted.
+        keep_name: Leave the stored name as it is (#221).
 
     Returns:
         True if written; False if a counter changed meanwhile, or the item
@@ -423,7 +446,7 @@ def close_event(event: ExamEvent, counters: ExamCounters) -> bool:
         NotFoundError: If the event was deleted meanwhile.
         ServiceUnavailableError: If the write or the re-read kept throttling (503).
     """
-    arguments = _rewrite_arguments(event)
+    arguments = _rewrite_arguments(event, keep_name=keep_name)
     conditions = []
     for placeholder, attribute, value in (
         ("count", EXAM_COUNT, counters.exam_count),
@@ -438,21 +461,23 @@ def close_event(event: ExamEvent, counters: ExamCounters) -> bool:
     return _guarded_rewrite(event.id, arguments, " AND ".join(conditions), "Event closing")
 
 
-def save_open_event(event: ExamEvent) -> bool:
+def save_open_event(event: ExamEvent, *, keep_name: bool = False) -> bool:
     """Write an edit that keeps an open event open, only while it is still open (RN016, #212).
 
-    The same rewrite as ``save_event`` (``profile_id`` left out), conditioned
-    on the stored ``status`` still being ``OPEN``. The route reads the event
-    at the start of the request: if another examiner closed it before this
-    write (by ``PUT`` or by ``POST /events/{id}/close``, which may also have
-    removed its attendances, #211), writing ``OPEN`` would reopen it without
-    anyone asking, so nothing is written. The condition is on the status as
+    The same rewrite as ``save_event`` (``profile_id`` left out, and ``name``
+    with ``keep_name``), conditioned on the stored ``status`` still being
+    ``OPEN``. The route reads the event at the start of the request: if
+    another examiner closed it before this write (by ``PUT`` or by
+    ``POST /events/{id}/close``, which may also have removed its
+    attendances, #211), writing ``OPEN`` would reopen it without anyone
+    asking, so nothing is written. The condition is on the status as
     stored, not on what was read: an event closed and reopened meanwhile is
     open again and the edit is written. A transaction holding the event item
     is handled by ``_guarded_rewrite``.
 
     Args:
         event: The event with the edit applied (status ``OPEN``).
+        keep_name: Leave the stored name as it is (#221).
 
     Returns:
         True if written; False if the event is no longer open, or the item
@@ -462,26 +487,27 @@ def save_open_event(event: ExamEvent) -> bool:
         NotFoundError: If the event was deleted meanwhile.
         ServiceUnavailableError: If the write or the re-read kept throttling (503).
     """
-    arguments = _rewrite_arguments(event)
+    arguments = _rewrite_arguments(event, keep_name=keep_name)
     arguments["ExpressionAttributeNames"]["#status"] = "status"
     arguments["ExpressionAttributeValues"][":open"] = EventStatus.OPEN.value
     return _guarded_rewrite(event.id, arguments, "#status = :open", "Open event edit")
 
 
-def save_closed_event(event: ExamEvent) -> bool:
+def save_closed_event(event: ExamEvent, *, keep_name: bool = False) -> bool:
     """Write an edit that keeps a closed event closed, only while it is still closed.
 
-    The same rewrite as ``save_event`` (``profile_id`` left out), conditioned
-    on the stored ``status`` still being ``CLOSED``. Renaming an old closed
-    event is accepted even with exams in progress from before #198, so the
-    exams are not counted; but if the event was reopened meanwhile (and an
-    attendance may have been confirmed in it), writing ``CLOSED`` would close
-    an open event without the check of ``close_event``, so nothing is
-    written (RN016, #198). A transaction holding the event item is handled
-    by ``_guarded_rewrite``.
+    The same rewrite as ``save_event`` (``profile_id`` left out, and ``name``
+    with ``keep_name``), conditioned on the stored ``status`` still being
+    ``CLOSED``. Renaming an old closed event is accepted even with exams in
+    progress from before #198, so the exams are not counted; but if the
+    event was reopened meanwhile (and an attendance may have been confirmed
+    in it), writing ``CLOSED`` would close an open event without the check
+    of ``close_event``, so nothing is written (RN016, #198). A transaction
+    holding the event item is handled by ``_guarded_rewrite``.
 
     Args:
         event: The event with the edit applied (status ``CLOSED``).
+        keep_name: Leave the stored name as it is (#221).
 
     Returns:
         True if written; False if the event is no longer closed, or the item
@@ -491,16 +517,34 @@ def save_closed_event(event: ExamEvent) -> bool:
         NotFoundError: If the event was deleted meanwhile.
         ServiceUnavailableError: If the write or the re-read kept throttling (503).
     """
-    arguments = _rewrite_arguments(event)
+    arguments = _rewrite_arguments(event, keep_name=keep_name)
     arguments["ExpressionAttributeNames"]["#status"] = "status"
     arguments["ExpressionAttributeValues"][":closed"] = EventStatus.CLOSED.value
     return _guarded_rewrite(event.id, arguments, "#status = :closed", "Closed event edit")
 
 
-def _rewrite_arguments(event: ExamEvent) -> dict[str, Any]:
-    """``update_item`` arguments that rewrite the event's attributes but ``profile_id``."""
-    fields = {key: value for key, value in event.to_dict().items() if key != _PROFILE_ID}
-    return replace_fields(fields)
+def _event_fields(event: ExamEvent, *, with_profile: bool, keep_name: bool) -> dict[str, Any]:
+    """The event's attributes a write rewrites, key included (for ``replace_fields``).
+
+    ``profile_id`` only ``with_profile`` (a change of profile), and ``name``
+    unless ``keep_name`` (an edit without ``name`` in the body, #221). An
+    attribute left out is dropped from the dict, never set to None:
+    ``replace_fields`` removes the attributes whose value is None, and the
+    stored event would lose it.
+    """
+    left_out = set() if with_profile else {_PROFILE_ID}
+    if keep_name:
+        left_out.add(_NAME)
+    return {key: value for key, value in event.to_dict().items() if key not in left_out}
+
+
+def _rewrite_arguments(event: ExamEvent, *, keep_name: bool) -> dict[str, Any]:
+    """``update_item`` arguments that rewrite the event's attributes but ``profile_id``.
+
+    With ``keep_name``, ``name`` is left out too: the stored name stays,
+    even one written after the event was read (#221).
+    """
+    return replace_fields(_event_fields(event, with_profile=False, keep_name=keep_name))
 
 
 def _update_retrying_held(
@@ -590,13 +634,14 @@ def _guarded_rewrite(event_id: str, arguments: dict[str, Any], condition: str, l
     raise NotFoundError(MSG_EVENT_NOT_FOUND) from refused
 
 
-def change_event_profile(event: ExamEvent) -> None:
+def change_event_profile(event: ExamEvent, *, keep_name: bool = False) -> None:
     """Change the profile of an event that keeps its status, only if it has no exams (RN016).
 
-    Rewrites the event's attributes, ``profile_id`` included. The condition
-    reads the ``exam_count`` kept by the attendance transaction (RN005), so
-    an attendance confirmed after any earlier check still blocks the change,
-    and nothing of the edit is written. It also requires the stored
+    Rewrites the event's attributes, ``profile_id`` included (``name`` only
+    without ``keep_name``, #221). The condition reads the ``exam_count`` kept
+    by the attendance transaction (RN005), so an attendance confirmed after
+    any earlier check still blocks the change, and nothing of the edit is
+    written. It also requires the stored
     ``status`` to still be ``event.status`` (#212): the route read the event
     with that status and the edit keeps it, so an event closed meanwhile is
     not reopened by the change (and one reopened meanwhile is not closed
@@ -607,6 +652,7 @@ def change_event_profile(event: ExamEvent) -> None:
 
     Args:
         event: The event with the edit applied; its status is the one read.
+        keep_name: Leave the stored name as it is (#221).
 
     Raises:
         NotFoundError: If the event was deleted meanwhile, or the new profile
@@ -617,10 +663,10 @@ def change_event_profile(event: ExamEvent) -> None:
             after every retry.
         ServiceUnavailableError: If the write or a re-read kept throttling (503).
     """
-    _change_profile(event, keep_status=True)
+    _change_profile(event, keep_status=True, keep_name=keep_name)
 
 
-def change_event_profile_and_status(event: ExamEvent) -> None:
+def change_event_profile_and_status(event: ExamEvent, *, keep_name: bool = False) -> None:
     """Change the profile of an event that also changes its status, only if it has no exams.
 
     The same write as ``change_event_profile`` without the condition on the
@@ -631,6 +677,7 @@ def change_event_profile_and_status(event: ExamEvent) -> None:
 
     Args:
         event: The event with the edit applied; its status is not the one read.
+        keep_name: Leave the stored name as it is (#221).
 
     Raises:
         NotFoundError: If the event was deleted meanwhile, or the new profile
@@ -639,12 +686,17 @@ def change_event_profile_and_status(event: ExamEvent) -> None:
             or the transaction kept conflicting after every retry.
         ServiceUnavailableError: If the write or a re-read kept throttling (503).
     """
-    _change_profile(event, keep_status=False)
+    _change_profile(event, keep_status=False, keep_name=keep_name)
 
 
-def _change_profile(event: ExamEvent, *, keep_status: bool) -> None:
-    """The conditional write of a change of profile (see ``change_event_profile``)."""
-    arguments = replace_fields(event.to_dict())
+def _change_profile(event: ExamEvent, *, keep_status: bool, keep_name: bool) -> None:
+    """The conditional write of a change of profile (see ``change_event_profile``).
+
+    The same arguments go to the ``UpdateItem`` (new profile: the main one)
+    and to the ``Update`` of the transaction (a stored profile), so
+    ``keep_name`` leaves ``name`` out of both.
+    """
+    arguments = replace_fields(_event_fields(event, with_profile=True, keep_name=keep_name))
     conditions = ["attribute_exists(id)", f"({NO_EXAMS_CONDITION})"]
     arguments["ExpressionAttributeValues"][":zero"] = 0
     if keep_status:

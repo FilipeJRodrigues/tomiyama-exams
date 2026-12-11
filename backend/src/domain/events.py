@@ -16,6 +16,10 @@ A closed event blocks the attendance and the marking (RN016), but not the
 removal of an attendance (RN020, decision of 2026-12-02, #210): an exam left
 in progress in it is decided by the sensei (RN008a) or has its attendance
 removed, without reopening the event.
+
+The ``name`` of an edit is optional (``edits_name``; decision of 2026-12-11,
+#221): without it, the stored name is kept and is not written, so closing or
+reopening from the list does not undo a rename by another examiner.
 """
 
 import uuid
@@ -131,19 +135,41 @@ def create_event(payload: dict[str, Any], now_iso: str) -> ExamEvent:
     )
 
 
+def edits_name(payload: dict[str, Any]) -> bool:
+    """Whether the body of an edit (``PUT /events/{id}``) sends ``name``: present and not ``null``.
+
+    ``name`` is optional in the edit (RN016, decision of 2026-12-11, #221).
+    Missing or ``null``, the stored name is kept and the write leaves the
+    ``name`` attribute out (``keep_name`` in ``repository.events``): closing
+    or reopening without the name (only the ``status``) keeps a rename by
+    another examiner, even one written between the read and the write.
+    Any other value is a rename and is validated (blank is still "Campo
+    obrigatório: Nome").
+    """
+    return payload.get("name") is not None
+
+
 def update_event(existing: ExamEvent, payload: dict[str, Any], now_iso: str) -> ExamEvent:
     """Apply an edit to ``name``, ``status`` (a closed event may be reopened) and ``profile_id``.
 
-    ``exam_date`` is immutable after creation; resending the current value is
-    allowed because the form always sends every field. ``profile_id`` missing
-    or blank keeps the current profile. When the result has another
-    ``profile_id`` than ``existing``, the caller checks the new profile and
-    that the event has no exams.
+    ``name`` missing or ``null`` keeps the current name (``edits_name``;
+    #221): the result has the name read, and the caller writes the edit
+    without it. ``exam_date`` is immutable after creation; resending the
+    current value is allowed because the form always sends every field.
+    ``profile_id`` missing or blank keeps the current profile. When the
+    result has another ``profile_id`` than ``existing``, the caller checks
+    the new profile and that the event has no exams. The fields are checked
+    in this order: ``name`` (when sent), ``status``, ``exam_date``,
+    ``profile_id``.
 
     Raises:
         ValidationError: If a field is invalid or ``exam_date`` changes.
     """
-    name = validation.required_str(payload, "name", "Nome", MAX_NAME)
+    name = (
+        validation.required_str(payload, "name", "Nome", MAX_NAME)
+        if edits_name(payload)
+        else existing.name
+    )
     status = _status(payload, existing.status)
     raw_date = payload.get("exam_date")
     if raw_date is not None and raw_date != "":
