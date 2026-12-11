@@ -366,7 +366,9 @@ Cada regra deve ter **teste automatizado** nomeado pelo id (ex.: `test_rn001_...
   mesmo instante, *"Outra alteração está em andamento. Tente de novo."* (409), e nada é
   gravado (#212); e o formulário de edição só envia a situação quando o examinador a muda,
   então salvar o formulário aberto antes de outro examinador encerrar ou reabrir o evento
-  mantém a situação que ele deixou *(decisão do responsável, 2026-12-03)*.
+  mantém a situação que ele deixou *(decisão do responsável, 2026-12-03)*. Na edição do evento,
+  o nome é opcional: sem ele, o nome gravado é mantido, e encerrar ou reabrir não desfazem a
+  renomeação feita por outro examinador *(decisão do responsável, 2026-12-11)*.
   O encerramento comum continua com a recusa dos exames em andamento; para encerrar mesmo assim,
   existe o **encerramento com remoção das presenças pendentes**, só por pedido explícito de
   qualquer examinador (o responsável recebe 403): o pedido leva a lista **exata** dos alunos
