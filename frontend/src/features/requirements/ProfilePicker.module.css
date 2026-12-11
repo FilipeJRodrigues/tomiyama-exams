@@ -1,6 +1,7 @@
 /*
  * The profile select and the state of the profile it shows (§ 6.5, #144): the seal, "Retomar
- * cópia" beside it while the copy is stalled, and the lock with the reason. The seal and the
+ * cópia" (or "Retomar exclusão") beside it while the copy (or the deletion) is stalled, and the
+ * lock with the reason. The seal and the
  * reason are the select's description (a screen reader says them with the select); the button
  * is not part of it (said as a state, it would lose its role), so it comes right after the
  * select in the page (`inputContainer`), and these rules put it on the line of the state, beside

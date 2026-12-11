@@ -4,6 +4,7 @@
  * API (RN017), and its message is the one shown on a refusal.
  */
 import type { RequirementProfile } from '../../api/types';
+import { MAX_PROFILE_NAME_LENGTH } from './profileFormModel';
 
 /** What the screen shows of a profile: the main one, ready, or a copy or deletion going on. */
 export type ProfileState =
@@ -41,9 +42,94 @@ export function profileCreatedNotice(profile: RequirementProfile): string {
   return `Perfil “${profile.name}” criado.`;
 }
 
+/**
+ * Whether "Renomear" is offered for the profile shown (§ 6.5, § 3.2.1): any profile but the main
+ * one, also while it copies (the copy going on or stalled), never one being deleted. The API
+ * checks it again.
+ */
+export function canRename(profile: RequirementProfile): boolean {
+  return !profile.is_main && profile.status !== 'DELETING';
+}
+
+/** The title of the dialog that renames the profile shown (§ 6.5). */
+export const RENAME_PROFILE_TITLE = 'Renomear perfil';
+/** The title of a refusal of the rename (403: "Sem permissão"). */
+export const RENAME_FAILURE_TITLE = 'Não foi possível renomear o perfil';
+/** The description of the name field of "Novo perfil" and "Renomear perfil". */
+export const PROFILE_NAME_HINT = `Até ${String(MAX_PROFILE_NAME_LENGTH)} caracteres, sem repetir o nome de outro perfil.`;
+
+/** The notice once "Renomear perfil" worked: the profile stays chosen, under its new name. */
+export function profileRenamedNotice(profile: RequirementProfile): string {
+  return `Perfil renomeado para “${profile.name}”.`;
+}
+
 /** The notice once "Retomar cópia" worked: the copy goes on again. */
 export function copyResumedNotice(profile: RequirementProfile): string {
   return `Cópia do perfil “${profile.name}” retomada.`;
+}
+
+/** The title of a refusal of "Retomar cópia", under the select. */
+export const RESUME_COPY_FAILURE_TITLE = 'Não foi possível retomar a cópia';
+
+/**
+ * Whether "Excluir" is offered for the profile shown (§ 6.5, § 3.2.1): any profile but the main
+ * one, ready or with its copy stalled (deleting it is how the place of a copy that does not move
+ * is freed); never while its copy goes on, nor once it is being deleted. The API checks it again,
+ * with what only it knows (an event that uses the profile, a copy made from it: RN017).
+ */
+export function canDelete(profile: RequirementProfile): boolean {
+  if (profile.is_main) return false;
+  return profile.status === 'READY' || (profile.status === 'COPYING' && profile.copy_stalled);
+}
+
+/**
+ * Whether the screen reads the profile shown again every few seconds: its copy or its deletion
+ * goes on (not stalled), and its progress or its end are to be seen.
+ */
+export function isProfileMoving(profile: RequirementProfile): boolean {
+  if (profile.status === 'COPYING') return !profile.copy_stalled;
+  if (profile.status === 'DELETING') return !profile.delete_stalled;
+  return false;
+}
+
+/** The title of the dialog that deletes the profile shown, and of its button (§ 6.5). */
+export const DELETE_PROFILE_TITLE = 'Excluir perfil';
+/** The title of a refusal of the deletion (403: "Sem permissão"). */
+export const DELETE_PROFILE_FAILURE_TITLE = 'Não foi possível excluir o perfil';
+/** The title of a refusal of "Retomar exclusão", under the select. */
+export const RESUME_DELETION_FAILURE_TITLE = 'Não foi possível retomar a exclusão';
+
+/** The question of "Excluir perfil": the items go with it, for good. */
+export function deleteProfileQuestion(profile: RequirementProfile): string {
+  return `Excluir o perfil “${profile.name}”? Os requisitos dele serão apagados, e isso não pode ser desfeito.`;
+}
+
+/**
+ * The notice once the API took the deletion (202): the profile shows "Excluindo…". When the 202
+ * already says the deletion is stalled (the API could not start it, "Exclusão parada"), it was
+ * only asked for, not started.
+ */
+export function deletionStartedNotice(profile: RequirementProfile): string {
+  const done = profile.delete_stalled ? 'pedida' : 'iniciada';
+  return `Exclusão do perfil “${profile.name}” ${done}.`;
+}
+
+/**
+ * The notice once "Retomar exclusão" got its 202: the deletion goes on again. When the 202 still
+ * says it is stalled (a mark the API had not confirmed, whose start failed again), it was only
+ * asked for again, as on the first `DELETE` (`deletionStartedNotice`).
+ */
+export function deletionResumedNotice(profile: RequirementProfile): string {
+  if (profile.delete_stalled) return deletionStartedNotice(profile);
+  return `Exclusão do perfil “${profile.name}” retomada.`;
+}
+
+/**
+ * The notice once a deletion this session asked for ended (the profile left the list): a success,
+ * not the warning of a profile deleted by someone else.
+ */
+export function profileDeletedNotice(profile: RequirementProfile): string {
+  return `Perfil “${profile.name}” excluído.`;
 }
 
 /** "Copiando… (300 de 692)"; only "Copiando…" while the API has no progress yet. */

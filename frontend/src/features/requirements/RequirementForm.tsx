@@ -1,10 +1,11 @@
 import { Alert, Button, Group, NativeSelect, Stack, TextInput, Textarea } from '@mantine/core';
 import { IconAlertCircle } from '@tabler/icons-react';
-import { useId, useState, type SubmitEvent } from 'react';
+import { useEffect, useId, useRef, useState, type SubmitEvent } from 'react';
 
 import { ApiError, errorMessage } from '../../api/client';
 import type { Belt, RequirementInput } from '../../api/types';
 import { sortBelts } from '../belts/beltText';
+import { focusIfLost } from '../exam/focus';
 import {
   KIND_OPTIONS,
   MAX_CATEGORY_LENGTH,
@@ -12,6 +13,7 @@ import {
   MAX_TEXT_LENGTH,
   firstInvalidField,
   isRequirementKind,
+  refusedField,
   requirementInputOf,
   validateRequirementForm,
   type RequirementField,
@@ -42,7 +44,8 @@ interface Props {
 /**
  * Requirement form of § 6.5, inside the create and edit dialogs. The edit always sends every
  * field (resending the same belt and kind is accepted for an item with answers); the API
- * checks RN017 and its message is shown as is.
+ * checks RN017 and its message is shown as is. Every refusal leaves the fields and "Salvar"
+ * for a new try.
  */
 export function RequirementForm({
   belts,
@@ -59,6 +62,18 @@ export function RequirementForm({
   const fieldId = (field: RequirementField) => `${fieldPrefix}-${field}`;
   const [values, setValues] = useState<RequirementFormValues>(initialValues);
   const [errors, setErrors] = useState<RequirementFormErrors>({});
+  const submitRef = useRef<HTMLButtonElement>(null);
+  const hasApiError = error !== null && error !== undefined;
+  const refused = hasApiError ? refusedField(error, values, initialValues) : undefined;
+
+  // A refusal of the API: "Salvar" was disabled while it went (a browser takes the focus away
+  // from it, and the dialog's focus trap does not bring it back), so a lost focus goes to the
+  // field the refusal is about, or else back to "Salvar", for a new try (§ 6.7). A focus the user
+  // has elsewhere stays.
+  useEffect(() => {
+    if (error === null || error === undefined || saving) return;
+    focusIfLost(refused ? document.getElementById(`${fieldPrefix}-${refused}`) : submitRef.current);
+  }, [error, saving, refused, fieldPrefix]);
 
   const beltOptions = sortBelts(belts).map((belt) => ({ value: belt.id, label: belt.name }));
   const kindOptions = [
@@ -84,8 +99,6 @@ export function RequirementForm({
     }
     onSubmit(requirementInputOf(values));
   };
-
-  const hasApiError = error !== null && error !== undefined;
 
   return (
     <form
@@ -189,7 +202,7 @@ export function RequirementForm({
           <Button variant="default" onClick={onCancel} disabled={saving}>
             Cancelar
           </Button>
-          <Button type="submit" loading={saving}>
+          <Button ref={submitRef} type="submit" loading={saving}>
             Salvar
           </Button>
         </Group>
