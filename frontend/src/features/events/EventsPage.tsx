@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type FocusEvent, type ReactNode } from 're
 
 import {
   compareEvents,
+  eventHasExams,
   useCreateEvent,
   useDeleteEvent,
   useEvents,
@@ -54,8 +55,9 @@ interface StatusState {
 
 /**
  * § 6.5 events screen (examiners): the events from the most recent to the oldest, with create,
- * edit (name and status; a closed event may be reopened; the date never changes; the status goes
- * only when changed in the form, #212), "Encerrar" / "Reabrir" (a confirmation of the status
+ * edit (name, status and requirement profile; a closed event may be reopened; the date never
+ * changes; the status and the profile go only when changed in the form, #212, #144; the profile is
+ * read only once the event has exams), "Encerrar" / "Reabrir" (a confirmation of the status
  * alone; with exams in progress, the closing that removes their attendances, #211) and delete
  * dialogs. RN016 is checked by the API; its messages are shown as they come.
  */
@@ -170,7 +172,8 @@ export function EventsPage() {
       onError: editorLock.release,
     };
     // `current` is the event as the list showed it when the dialog opened (the form's initial
-    // values): the status goes only if the examiner changed it from that one (RN016, #212).
+    // values): the status and the profile go only if the examiner changed them from that one
+    // (RN016, #212, #144).
     if (current) {
       update.mutate({ id: current.id, input: updateInputOf(values, eventValuesOf(current)) }, done);
     } else {
@@ -329,6 +332,9 @@ export function EventsPage() {
             key={editor.key}
             initialValues={editor.event ? eventValuesOf(editor.event) : newEventValues()}
             isNew={editor.event === null}
+            // As the list showed the event when the dialog opened, like the loaded values: a
+            // reload with the dialog open does not change the field under the examiner (#144).
+            profileLocked={editor.event ? eventHasExams(editor.event) : false}
             label={editorTitle}
             error={editor.event ? update.error : create.error}
             saving={saving}

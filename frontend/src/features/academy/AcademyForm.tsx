@@ -4,6 +4,7 @@ import { useId, useRef, useState, type SubmitEvent } from 'react';
 
 import { ApiError, errorMessage } from '../../api/client';
 import type { AcademySettings, AcademySettingsInput, Examiner } from '../../api/types';
+import { READ_ONLY_SELECT_STYLES } from '../../app/readOnlySelect';
 import { focusIfLost } from '../exam/focus';
 import { markOutcomeUnknown } from '../exam/examModel';
 import {
@@ -57,11 +58,6 @@ function senseiDescription(isMaster: boolean): string {
     ? 'Só o sensei decide os exames.'
     : 'Só o sensei decide os exames. Só o administrador master troca o sensei.';
 }
-
-/** Keeps the disabled selector of the other examiners readable (§ 6.7: 4.5:1 on text). */
-const READ_ONLY_SELECT_STYLES = {
-  input: { opacity: 1, color: 'var(--mantine-color-text)' },
-} as const;
 
 interface Props {
   settings: AcademySettings;

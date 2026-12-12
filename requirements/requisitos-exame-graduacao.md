@@ -530,10 +530,34 @@ Login por e-mail/senha; "Cadastre-se" aberto (cria responsável).
 ### 6.5 Faixas, Requisitos e Eventos (examinadores)
 CRUDs simples. Faixas na ordem da graduação (o examinador edita idade mínima e carência; nome,
 kyū, ordem, nível e cores, só o master); eventos do mais recente para o mais antigo, cada um com o seu perfil de requisitos (seletor com os perfis prontos; padrão: o **principal**; só leitura depois que o evento tem exames) *(decisão do responsável, 2026-11-12)*.
-No formulário de edição, a situação só é enviada quando o examinador a muda: salvar só o nome
-mantém a situação gravada, mesmo que outro examinador tenha encerrado ou reaberto o evento com a
-janela aberta *(decisão do responsável, 2026-12-03)*. Requisitos com filtro por faixa (padrão:
-Branca/Cinza) e por tipo.
+No formulário de edição do evento, a situação só é enviada quando o examinador a muda: salvar só
+o nome mantém a situação gravada, mesmo que outro examinador tenha encerrado ou reaberto o evento
+com a janela aberta *(decisão do responsável, 2026-12-03)*.
+**Perfil de requisitos do evento**, em "Novo evento" e "Editar evento", depois da situação: o
+seletor mostra só os perfis prontos, na ordem da API (o principal primeiro, como "Principal"); um
+perfil em cópia ou em exclusão fica fora dele. "Novo evento" começa no principal, e "Editar
+evento", no perfil do evento *(decisão do responsável, 2026-11-12)*; se o perfil do evento não
+estiver entre os prontos (não deveria acontecer), ele aparece mesmo assim, para o valor nunca
+sumir *(decisão do master)*. Quando o evento tem exames, o seletor fica só para leitura, com o
+perfil atual e o motivo *"O perfil não pode ser alterado depois que o evento tem exames."*
+*(decisão do responsável, 2026-11-12)*; vale o que a lista mostrava ao abrir a janela, como para a
+situação *(decisão do master)*. O perfil só é enviado quando muda: no "Novo evento", só quando não
+é o principal; no "Editar evento", só quando o examinador o troca em relação ao que a janela
+carregou (trocar e voltar conta como não trocado), para não desfazer a troca feita por outro
+examinador nem ter recusada uma simples renomeação de um evento que ganhou exames *(decisão do
+master)*. As recusas do perfil aparecem no próprio campo, e o foco vai para ele se tiver se
+perdido *(decisão do master)*: perfil não encontrado (404), em cópia ou em exclusão (409) → a
+mensagem da API, e, se o perfil escolhido não está mais entre os prontos da lista relida, o campo
+volta ao perfil carregado (no novo evento, ao principal) e a mensagem continua; evento que ganhou
+exames depois da leitura (409 *"O perfil de requisitos do evento não pode ser alterado depois que o
+evento tem exames"*) → a mensagem da API e o campo só para leitura com o perfil carregado (o foco
+vai para "Salvar"): nada foi gravado, e salvar de novo grava o resto, sem o perfil; um 400 do campo
+(a tela não o envia) também aparece nele. As outras recusas continuam acima dos campos. Enquanto os
+perfis carregam, o campo mostra o perfil atual (no novo evento, o principal) e *"Carregando os
+perfis de requisitos…"*; se a leitura falhar, *"Não foi possível carregar os perfis de
+requisitos."* com a mensagem e "Tentar de novo", e o formulário continua salvando com o perfil
+atual *(decisão do master)*.
+Requisitos com filtro por faixa (padrão: Branca/Cinza) e por tipo.
 "Encerrar" um evento aberto (na lista de Eventos e no Dia do exame) abre uma confirmação que
 primeiro conta os exames em andamento do evento: com algum, mostra *"Não é possível encerrar o
 evento com exames em andamento. Decida ou remova a presença de 1 aluno primeiro."* (ou *"… de
