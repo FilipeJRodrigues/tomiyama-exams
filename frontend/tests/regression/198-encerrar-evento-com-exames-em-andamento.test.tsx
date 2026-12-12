@@ -25,6 +25,10 @@
  * só leva à confirmação que lista os alunos e remove as presenças deles (`POST /events/{id}/close`).
  * A proteção do defeito continua: com exames em andamento, nenhum "Encerrar" comum (nem
  * desabilitado), nenhum `PUT`, e o aluno nunca fica preso sem aviso.
+ *
+ * Atualização (#221, decisão do responsável de 2026-12-11): o `PUT` de "Encerrar" e "Reabrir" vai
+ * só com a situação, `{ status }`, sem o nome em cache; a API mantém o nome gravado. As guardas
+ * que conferem o corpo esperam esse corpo exato e o nome gravado sem mudança.
  */
 import type { QueryClient } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -342,14 +346,11 @@ describe('Janela de encerrar evento com exames em andamento (§ 6.3, § 6.5, RN0
       await user.click(await pressableConfirm(dialog));
       await dialogGone();
 
-      expect(writes(requests)).toEqual([
-        {
-          method: 'PUT',
-          url: `${EVENTS_URL}/${OPEN}`,
-          body: { name: OPEN_NAME, status: 'CLOSED' },
-        },
+      // Only the status since #221: without `name` the API keeps the stored one.
+      expect(writes(requests)).toStrictEqual([
+        { method: 'PUT', url: `${EVENTS_URL}/${OPEN}`, body: { status: 'CLOSED' } },
       ]);
-      expect(stored(OPEN).status).toBe('CLOSED');
+      expect(stored(OPEN)).toMatchObject({ name: OPEN_NAME, status: 'CLOSED' });
     });
 
     it('guarda: a leitura dos exames falha; vale a confirmação normal, e o 409 da API aparece na janela', async () => {
@@ -414,14 +415,11 @@ describe('Janela de encerrar evento com exames em andamento (§ 6.3, § 6.5, RN0
 
       await user.click(within(dialog).getByRole('button', { name: 'Reabrir' }));
       await dialogGone();
-      expect(writes(requests)).toEqual([
-        {
-          method: 'PUT',
-          url: `${EVENTS_URL}/${CLOSED}`,
-          body: { name: CLOSED_NAME, status: 'OPEN' },
-        },
+      // Only the status since #221: without `name` the API keeps the stored one.
+      expect(writes(requests)).toStrictEqual([
+        { method: 'PUT', url: `${EVENTS_URL}/${CLOSED}`, body: { status: 'OPEN' } },
       ]);
-      expect(stored(CLOSED).status).toBe('OPEN');
+      expect(stored(CLOSED)).toMatchObject({ name: CLOSED_NAME, status: 'OPEN' });
     });
   });
 

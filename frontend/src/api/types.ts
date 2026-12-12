@@ -122,12 +122,14 @@ export interface EventCreateInput {
 
 /**
  * Body of `PUT /events/{id}`: only `name` and `status` change (a closed event may be
- * reopened). `exam_date` never changes after the creation, so it is not sent. Without
- * `status` (or with `null`) the API keeps the stored one (RN016, #212): the edit form sends it
- * only when the examiner changes it; "Encerrar" / "Reabrir" always send it.
+ * reopened). `exam_date` never changes after the creation, so it is not sent. Both are
+ * optional: without `status` (or with `null`) the API keeps the stored one (RN016, #212), and
+ * without `name` (or with `null`) it keeps the stored name and does not write it (#221). The edit
+ * form sends the name, and the status only when the examiner changes it; "Encerrar" /
+ * "Reabrir" send only the status, so they do not undo another examiner's rename.
  */
 export interface EventUpdateInput {
-  name: string;
+  name?: string;
   status?: EventStatus;
 }
 

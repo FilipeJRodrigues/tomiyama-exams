@@ -83,7 +83,7 @@ describe('events screen, "Encerrar" / "Reabrir" (§ 6.5)', () => {
     ]);
   });
 
-  it('rn016 rn008a closes an open event: confirmation, PUT with the name and CLOSED, row and button change, focus back', async () => {
+  it('rn016 rn008a closes an open event: confirmation, PUT with only CLOSED (no name, #221), row and button change, focus back', async () => {
     const { user } = await openEvents();
     const requests = recordRequests();
     const dialog = await openClose(user, OPEN_NAME);
@@ -93,11 +93,12 @@ describe('events screen, "Encerrar" / "Reabrir" (§ 6.5)', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
     await dialogGone();
 
-    expect(writes(requests)).toEqual([
+    // Only the status: the cached name would undo another examiner's rename (#221).
+    expect(writes(requests)).toStrictEqual([
       {
         method: 'PUT',
         url: `${EVENTS_URL}/${MOCK_EVENT_IDS.open}`,
-        body: { name: OPEN_NAME, status: 'CLOSED' },
+        body: { status: 'CLOSED' },
       },
     ]);
     expect(screen.getByRole('status')).toHaveTextContent('Evento encerrado.');
@@ -110,7 +111,7 @@ describe('events screen, "Encerrar" / "Reabrir" (§ 6.5)', () => {
     });
   });
 
-  it('rn016 reopens a closed event: PUT with the name and OPEN, row and button change', async () => {
+  it('rn016 reopens a closed event: PUT with only OPEN (no name, #221), row and button change', async () => {
     const { user } = await openEvents();
     const requests = recordRequests();
     const dialog = await openReopen(user, CLOSED_NAME);
@@ -119,11 +120,11 @@ describe('events screen, "Encerrar" / "Reabrir" (§ 6.5)', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Reabrir' }));
     await dialogGone();
 
-    expect(writes(requests)).toEqual([
+    expect(writes(requests)).toStrictEqual([
       {
         method: 'PUT',
         url: `${EVENTS_URL}/${MOCK_EVENT_IDS.closed}`,
-        body: { name: CLOSED_NAME, status: 'OPEN' },
+        body: { status: 'OPEN' },
       },
     ]);
     expect(screen.getByRole('status')).toHaveTextContent('Evento reaberto.');

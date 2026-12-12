@@ -146,11 +146,14 @@ describe('QA #137: Encerrar / Reabrir no Dia do exame, casos além da suíte', (
     const reopen = await screen.findByRole('dialog', { name: 'Reabrir evento' });
     await user.click(within(reopen).getByRole('button', { name: 'Reabrir' }));
     await dialogGone();
-    expect(writes(requests).map((request) => request.body)).toEqual([
-      { name: OPEN_NAME, status: 'CLOSED' },
-      { name: OPEN_NAME, status: 'OPEN' },
+    // Only the status since #221, both to the selected event; the stored name stays.
+    expect(
+      writes(requests).map((request) => [request.method, request.url, request.body]),
+    ).toStrictEqual([
+      ['PUT', `${EVENTS_URL}/${OPEN}`, { status: 'CLOSED' }],
+      ['PUT', `${EVENTS_URL}/${OPEN}`, { status: 'OPEN' }],
     ]);
-    expect(stored(OPEN).status).toBe('OPEN');
+    expect(stored(OPEN)).toMatchObject({ name: OPEN_NAME, status: 'OPEN' });
     expect(screen.getByRole('status')).toHaveTextContent('Evento reaberto.');
     expect(screen.getByRole('button', { name: `Encerrar evento ${OPEN_NAME}` })).toHaveFocus();
   });

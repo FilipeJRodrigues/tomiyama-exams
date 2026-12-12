@@ -342,9 +342,10 @@ describe('the buttons of the second step ignore the activation for 500 ms after 
       await user.click(within(reopening).getByRole('button', { name: 'Reabrir' }));
       expect(await notice()).toBe('Evento reaberto.');
 
-      expect(writes(requests).map((request) => [request.method, request.body])).toEqual([
-        ['PUT', { name: OPEN_NAME, status: 'CLOSED' }],
-        ['PUT', { name: OPEN_NAME, status: 'OPEN' }],
+      // Each PUT goes with only the status (#221).
+      expect(writes(requests).map((request) => [request.method, request.body])).toStrictEqual([
+        ['PUT', { status: 'CLOSED' }],
+        ['PUT', { status: 'OPEN' }],
       ]);
       expect(closings).toEqual([]);
     });
