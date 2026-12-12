@@ -606,18 +606,106 @@ examinador *(decisão do responsável, 2026-12-11)*.
   removidas."*; sem nenhuma, só *"Evento encerrado."*), e a tela mostra o evento encerrado; no
   Dia do exame, os alunos removidos voltam a como eram antes da presença (por exemplo,
   "Elegível", sem ação no evento encerrado).
-Requisitos com seletor de perfil (padrão: o **principal**, com selo "Principal"; para quem
-não é master, o principal aparece com cadeado e só para leitura), botão "Novo perfil" (nome e
-perfil de origem, padrão: principal) e "Renomear" nos perfis que não são o principal. Um
-perfil em cópia aparece como "Copiando… (N de M)", com os itens só para leitura; uma cópia
-parada aparece como "Cópia parada", com o botão "Retomar cópia" *(decisão do responsável,
-2026-11-12)*. Com 3 perfis (o limite, contando o principal), "Novo perfil" é recusado com
-*"Limite de 3 perfis de requisitos atingido. Exclua um perfil para criar outro."*
-*(decisão do responsável, 2026-11-13)*. Botão "Excluir" nos perfis que não são o principal,
-com confirmação; perfil usado por um evento não é excluído (a mensagem da RN017). Um perfil
-em exclusão aparece como "Excluindo…", com os itens só para leitura e fora dos seletores de
-origem e de evento; uma exclusão parada aparece como "Exclusão parada", com o botão "Retomar
-exclusão" *(decisão do responsável, 2026-11-12)*.
+
+**Perfis de requisitos na tela de Requisitos** (§ 3.2.1, RN017): qualquer examinador, o master
+também, cria, renomeia e exclui perfis. A tela só oferece o que o perfil mostrado permite, mas
+quem decide é a API, e a mensagem dela é a que aparece. Uma recusa 404 ou 409 de um pedido de
+perfil relê a lista de perfis (o perfil que não existe mais sai dela), e a tela mostra o estado
+novo. Enquanto um pedido está a caminho, nenhuma janela fecha, e clique duplo ou Enter repetido
+envia um pedido só *(decisão do master)*.
+- **Seletor "Perfil de requisitos":** abaixo do título e dos avisos, antes dos filtros de faixa
+  e tipo; a tela abre no **principal** *(decisão do responsável, 2026-11-12)*. As opções vêm na
+  ordem da API (o principal, "Principal", primeiro; os outros por nome), e a de um perfil que
+  não está pronto leva o estado entre parênteses: *"copiando"*, *"cópia parada"*,
+  *"excluindo"* ou *"exclusão parada"*. Enquanto os perfis carregam, ou se a leitura falhar, a
+  tela mostra o principal, sem os botões de perfil; a falha aparece abaixo do seletor, *"Não
+  foi possível carregar os perfis de requisitos."* com a mensagem e "Tentar de novo" *(decisão
+  do master)*.
+- **Estado do perfil:** numa linha logo abaixo do seletor, que quebra na tela estreita e é lida
+  com ele pelo leitor de tela, o selo "Principal", "Copiando… (N de M)", "Cópia parada",
+  "Excluindo…" ou "Exclusão parada" *(decisão do responsável, 2026-11-12)*; sem o total da
+  cópia, só "Copiando…"; os parados com ícone de alerta; o perfil pronto que não é o principal
+  fica sem selo *(decisão do master)*. Os itens ficam só para leitura, sem "Novo requisito" e
+  sem "Editar" e "Excluir" nas linhas, no principal para quem não é master e no perfil em cópia
+  ou em exclusão, parado ou não *(decisão do responsável, 2026-11-12)*; o motivo vem depois do
+  selo, com um cadeado: *"Somente leitura: só o administrador master altera o perfil
+  principal."*, *"Somente leitura até o fim da cópia."* ou *"Somente leitura: o perfil está
+  sendo excluído."* *(decisão do master)*.
+- **Botões de perfil:** abaixo do estado, nesta ordem, quebrando de linha na tela estreita,
+  "Novo perfil", "Renomear" e "Excluir" (vermelho claro); "Renomear" e "Excluir" só nos perfis
+  que não são o principal *(decisão do responsável, 2026-11-12)*. "Renomear" aparece também
+  durante a cópia, andando ou parada, e não no perfil em exclusão; "Excluir" só no perfil
+  pronto ou com a cópia parada, nunca com a cópia andando nem em exclusão (§ 3.2.1) *(decisão
+  do master)*. Com 3 perfis, o limite, contando o principal e os perfis em cópia ou em exclusão
+  *(decisão do responsável, 2026-11-13)*, "Novo perfil" fica desabilitado, e o motivo aparece
+  numa linha própria abaixo dos botões, com ícone de informação e lido com o botão: *"Limite
+  de 3 perfis de requisitos atingido. Exclua um perfil para criar outro."*, o mesmo texto da
+  recusa da API; o limite não muda "Renomear" nem "Excluir" *(decisão do master)*.
+- **Janela "Novo perfil":** "Nome" e "Perfil de origem" (padrão: o principal) *(decisão do
+  responsável, 2026-11-12)*, com as descrições *"Até 60 caracteres, sem repetir o nome de outro
+  perfil."* e *"O novo perfil começa com uma cópia de todos os itens deste perfil."*, o foco em
+  "Nome" ao abrir e os botões "Cancelar" e "Criar perfil". A origem oferece só os perfis
+  prontos, na ordem da API; a escolhida que deixa de estar pronta com a janela aberta continua
+  escolhida, e a API diz por que não pode ser copiada. Antes de enviar, sem os espaços das
+  pontas, o nome vazio (*"Informe o nome."*) ou longo (*"Use no máximo 60 caracteres."*) é
+  apontado no campo, com o foco nele; o nome repetido fica para a API. As recusas aparecem
+  acima dos campos, com o título *"Não foi possível criar o perfil"* e a mensagem da API (nome
+  repetido, origem não encontrada, em cópia ou em exclusão, limite de 3 perfis), e a janela
+  fica aberta para tentar de novo; se o foco se perdeu, ele vai para "Perfil de origem",
+  quando a recusa é da origem, ou para "Nome". Ao criar, a janela fecha e a tela passa a
+  mostrar o novo perfil, em cópia, com o aviso *"Perfil “X” criado."* e o foco no seletor
+  *(decisão do master)*.
+- **Janela "Renomear perfil":** "Nome", preenchido com o nome do perfil e com a mesma
+  descrição, e os botões "Cancelar" e "Salvar". Antes de enviar, sem os espaços das pontas, o
+  campo aponta o nome vazio, o longo e o de outro perfil, comparado como a API, sem diferenciar
+  maiúsculas e acentos, "Principal" incluído (*"Já existe um perfil de requisitos com este
+  nome"*); com o nome igual ao do perfil, "Salvar" fecha a janela sem enviar, e o mesmo nome
+  com outras maiúsculas ou acentos é uma renomeação. Recusas da API: as do nome (campo
+  inválido, nome repetido) aparecem no campo; perfil não encontrado (404), principal (403) ou
+  em exclusão (409 *"O perfil está sendo excluído"*) → a mensagem e só "Fechar"; as outras
+  (perfis alterados por outra pessoa no mesmo instante, sistema ocupado, falta de conexão) → a
+  mensagem acima do campo, e "Salvar" tenta de novo. As mensagens do campo somem quando ele é
+  editado; as de fora do campo têm o título *"Não foi possível renomear o perfil"* (*"Sem
+  permissão"* no 403). Ao salvar, a janela fecha, o perfil continua escolhido, com o nome novo
+  e no lugar dele na ordem da API, aparece o aviso *"Perfil renomeado para “X”."*, e o foco
+  volta a "Renomear" *(decisão do master)*.
+- **Janela "Excluir perfil":** a confirmação, e perfil usado por um evento não é excluído
+  *(decisão do responsável, 2026-11-12)*. A pergunta é *"Excluir o perfil “X”? Os requisitos
+  dele serão apagados, e isso não pode ser desfeito."*, com "Cancelar" (com o foco ao abrir) e
+  "Excluir perfil", vermelho. As recusas que uma nova tentativa não muda tiram a pergunta e
+  deixam a mensagem da API e só "Fechar": perfil usado por um evento (RN017: *"O perfil é usado
+  por um evento e não pode ser excluído"*), cópia do perfil em andamento ou perfil origem de
+  outra cópia (as mensagens da RN017), perfil não encontrado (404) e principal (403). As outras
+  (perfis alterados por outra pessoa no mesmo instante, sistema ocupado, falta de conexão)
+  mostram a mensagem abaixo da pergunta, e "Excluir perfil" tenta de novo. O título das
+  recusas é *"Não foi possível excluir o perfil"* (*"Sem permissão"* no 403). Ao excluir, a
+  janela fecha e o perfil continua na tela, "Excluindo…", com o aviso *"Exclusão do perfil “X”
+  iniciada."*; se a API não conseguiu começar a exclusão, ele já aparece como "Exclusão
+  parada", com o aviso *"Exclusão do perfil “X” pedida."*. Ao fechar, o foco volta a "Excluir"
+  ou, se ele sumiu, ao seletor *(decisão do master)*.
+- **Cópia e exclusão em andamento:** enquanto o perfil mostrado está em cópia ou em exclusão,
+  sem estar parado, a tela o relê a cada 5 s, e o selo acompanha o progresso da cópia; parado,
+  ele não é relido. Na faixa ainda não copiada, a lista diz *"Nenhum item copiado nesta faixa
+  até agora."* (com o tipo no filtro, *"Nenhum item teórico…"* ou *"Nenhum item prático…"*).
+  Quando a cópia termina com o perfil na tela, aparece *"Cópia do perfil “X” concluída."*, a
+  lista é recarregada e os itens passam a aceitar alterações. Quando termina uma exclusão
+  pedida nesta sessão (o perfil sai da lista), a tela volta ao principal com o aviso *"Perfil
+  “X” excluído."*; se o perfil mostrado some de outro jeito (outro examinador o excluiu), a
+  tela volta ao principal com o alerta *"Perfil de requisitos não encontrado"*: *"O perfil
+  escolhido pode ter sido excluído. A lista mostra agora o perfil principal."* *(decisão do
+  master)*.
+- **"Retomar cópia" e "Retomar exclusão":** ao lado do selo "Cópia parada" ou "Exclusão
+  parada", para qualquer examinador *(decisão do responsável, 2026-11-12)*. "Retomar cópia"
+  volta o perfil a "Copiando…", com o aviso *"Cópia do perfil “X” retomada."*; "Retomar
+  exclusão", a "Excluindo…", com *"Exclusão do perfil “X” retomada."* (ou *"Exclusão do perfil
+  “X” pedida."*, se a API responde que continua parada). As recusas aparecem abaixo do estado,
+  com o título *"Não foi possível retomar a cópia"* ou *"Não foi possível retomar a exclusão"*
+  e a mensagem da API; no 409 (por exemplo, a cópia já terminou ou foi retomada por outro
+  examinador), o selo passa a mostrar o estado atual; no 503, o perfil continua parado, e o
+  botão fica para tentar de novo. O 404 de "Retomar exclusão" é o fim da exclusão (a tela
+  volta ao principal com *"Perfil “X” excluído."*), e o de "Retomar cópia" leva ao alerta de
+  perfil não encontrado *(decisão do master)*.
+
 Enums sempre como seletor com rótulo em pt-BR.
 
 ### 6.6 Academia (aba de templates, examinadores)
