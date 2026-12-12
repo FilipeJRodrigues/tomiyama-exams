@@ -101,9 +101,8 @@ describe('ChangeEventStatusDialog outside the events list', () => {
     exit.release();
     await dialogGone();
     expect(onClosed).toHaveBeenCalledTimes(1);
-    expect(writes(requests).map((request) => request.body)).toEqual([
-      { name: 'Exame novembro/2026', status: 'CLOSED' },
-    ]);
+    // Only the status, without the name it opened with (#221).
+    expect(writes(requests).map((request) => request.body)).toStrictEqual([{ status: 'CLOSED' }]);
 
     await user.click(screen.getByRole('button', { name: 'Abrir de novo' }));
     const again = await screen.findByRole('dialog', { name: 'Reabrir evento' });

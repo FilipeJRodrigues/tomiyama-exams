@@ -543,7 +543,9 @@ bloqueadas. O evento pode ser reaberto depois."*. Se a contagem falhar, vale a c
 recusa da API (RN016) aparece na janela. Reabrir não conta nada *(decisão do responsável,
 2026-11-30)*. A contagem é feita uma vez, ao abrir, e não muda com a janela aberta; se exames
 entrarem em andamento depois dela, a API recusa o encerramento, e a janela mostra a mensagem
-dela e só "Fechar" (as outras recusas deixam tentar de novo).
+dela e só "Fechar" (as outras recusas deixam tentar de novo). Encerrar e reabrir (na lista de
+Eventos e no Dia do exame) enviam só a situação: não desfazem a renomeação feita por outro
+examinador *(decisão do responsável, 2026-12-11)*.
 **Encerrar removendo as presenças pendentes** (RN016, RN020) *(decisão do responsável,
 2026-12-02)*, nas duas telas, na mesma janela:
 - **Primeira etapa:** com exames em andamento, a mensagem acima, "Cancelar" (com o foco, como

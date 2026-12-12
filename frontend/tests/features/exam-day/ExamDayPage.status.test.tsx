@@ -104,7 +104,7 @@ describe('exam day, "Encerrar evento" / "Reabrir evento" (§ 6.3, § 6.5)', () =
     expect(statusButtons()).toEqual([reopen]);
   });
 
-  it('rn016 closes the selected event: PUT with the name and CLOSED, note on, attendance off, same event, focus back', async () => {
+  it('rn016 closes the selected event: PUT with only CLOSED (no name, #221), note on, attendance off, same event, focus back', async () => {
     // A second open event: closing the selected one must not move the screen to it.
     db.events.push(
       makeEvent('5e1b7c2a-3d4f-4a6b-8c9d-0e1f2a3b4c09', {
@@ -124,8 +124,9 @@ describe('exam day, "Encerrar evento" / "Reabrir evento" (§ 6.3, § 6.5)', () =
     await user.click(within(dialog).getByRole('button', { name: 'Encerrar' }));
     await dialogGone();
 
-    expect(writes(requests)).toEqual([
-      { method: 'PUT', url: `${EVENTS_URL}/${OPEN}`, body: { name: OPEN_NAME, status: 'CLOSED' } },
+    // Only the status: the cached name would undo another examiner's rename (#221).
+    expect(writes(requests)).toStrictEqual([
+      { method: 'PUT', url: `${EVENTS_URL}/${OPEN}`, body: { status: 'CLOSED' } },
     ]);
     expect(stored(OPEN)).toMatchObject({ status: 'CLOSED', exam_date: '2026-11-21' });
     expect(screen.getByRole('status')).toHaveTextContent('Evento encerrado.');
@@ -141,7 +142,7 @@ describe('exam day, "Encerrar evento" / "Reabrir evento" (§ 6.3, § 6.5)', () =
     expect(reopen).toHaveFocus();
   });
 
-  it('rn016 reopens the selected closed event: PUT with OPEN, note off, attendance back, focus back', async () => {
+  it('rn016 reopens the selected closed event: PUT with only OPEN (no name, #221), note off, attendance back, focus back', async () => {
     const { user, router } = await openExamDay(`${ROUTE}?evento=${CLOSED}`);
     expect(screen.getByRole('note')).toHaveTextContent('Evento encerrado');
     expect(confirmButtons()).toHaveLength(0);
@@ -152,12 +153,8 @@ describe('exam day, "Encerrar evento" / "Reabrir evento" (§ 6.3, § 6.5)', () =
     await user.click(within(dialog).getByRole('button', { name: 'Reabrir' }));
     await dialogGone();
 
-    expect(writes(requests)).toEqual([
-      {
-        method: 'PUT',
-        url: `${EVENTS_URL}/${CLOSED}`,
-        body: { name: CLOSED_NAME, status: 'OPEN' },
-      },
+    expect(writes(requests)).toStrictEqual([
+      { method: 'PUT', url: `${EVENTS_URL}/${CLOSED}`, body: { status: 'OPEN' } },
     ]);
     expect(screen.getByRole('status')).toHaveTextContent('Evento reaberto.');
     await waitFor(() => {

@@ -420,9 +420,13 @@ function RemovalsContent({
 }
 
 /**
- * Confirmation of "Encerrar" / "Reabrir" (§ 6.5, RN016): `PUT /events/{id}` with the name of
- * the event and the other status, the same body as the edit form (the date never changes and
- * is not sent). Closing blocks attendance and marking. An open event with exams in progress is
+ * Confirmation of "Encerrar" / "Reabrir" (§ 6.5, RN016): `PUT /events/{id}` with only the other
+ * status, `{ status }`, also on a new try (#221). Without `name` the API keeps the stored one,
+ * so closing or reopening from a list read before another examiner renamed the event does not
+ * write the old name over the new one (the date never changes and is not sent either). The
+ * answer carries the name the API read at the start of the request, the current one save for a
+ * rename written in the same instant (`backend/README.md`, "Nome opcional no `PUT /events/{id}`").
+ * Closing blocks attendance and marking. An open event with exams in progress is
  * not closed by the `PUT` (RN008a, #198): before offering "Encerrar", the dialog counts them
  * (`GET /events/{id}/exams`, once per opening) and, with any, says so and offers "Encerrar mesmo
  * assim" (#211). That leads to a second step in the same dialog ("Encerrar evento e remover
@@ -490,7 +494,8 @@ export function ChangeEventStatusDialog({
     if (!shown || sending || !lock.take()) return;
     setError(null);
     update.mutate(
-      { id: shown.id, input: { name: shown.name, status: nextStatus(shown.status) } },
+      // Only the status (#221): the cached name may be older than the stored one.
+      { id: shown.id, input: { status: nextStatus(shown.status) } },
       {
         onSuccess: (saved) => {
           // No new PUT while the dialog fades out: until `onExitTransitionEnd`.

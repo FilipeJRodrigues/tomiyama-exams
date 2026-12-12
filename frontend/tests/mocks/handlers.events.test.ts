@@ -153,9 +153,12 @@ describe('simulated events API (RN016)', () => {
     ]);
     const invalid = await failure(rawPut(api, closed, { name: 'Exame', exam_date: 'março' }));
     expect(invalid.message).toBe('Data do exame: data inválida (use AAAA-MM-DD)');
-    // The name comes before the status and the date.
+    // Without the name the stored one is kept (#221): the status comes before the date, as in
+    // the API. A name sent (even blank) is still checked before the status.
     const order = await failure(rawPut(api, closed, { status: 'x', exam_date: '2000-01-01' }));
-    expect(order.message).toBe('Campo obrigatório: Nome');
+    expect([order.status, order.message]).toEqual([400, 'Situação: valor inválido']);
+    const blank = await failure(rawPut(api, closed, { name: '', status: 'x' }));
+    expect([blank.status, blank.message]).toEqual([400, 'Campo obrigatório: Nome']);
     const status = await failure(rawPut(api, closed, { name: 'Exame', status: 'x' }));
     expect(status.message).toBe('Situação: valor inválido');
     expect(stored(closed)?.exam_date).toBe('2026-03-01');

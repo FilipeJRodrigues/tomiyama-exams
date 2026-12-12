@@ -918,11 +918,22 @@ function buildEvent(payload: Payload): ExamEvent {
 }
 
 /**
+ * Like `edits_name` (#221): the body renames the event when `name` is present and not `null`.
+ * Absent or `null`, the stored name is kept ("Encerrar" / "Reabrir" send only the status).
+ */
+function editsEventName(payload: Payload): boolean {
+  return payload.name !== null && payload.name !== undefined;
+}
+
+/**
  * Like `update_event`: name and status (a closed event may be reopened); the same
- * `exam_date` may be resent, another one is refused.
+ * `exam_date` may be resent, another one is refused. Checked in the API's order: `name` (only
+ * when sent: blank is still "Campo obrigatório: Nome"), `status`, then `exam_date`.
  */
 function applyEventUpdate(existing: ExamEvent, payload: Payload): ExamEvent {
-  const name = requiredStr(payload, 'name', 'Nome', EVENT_MAX_NAME);
+  const name = editsEventName(payload)
+    ? requiredStr(payload, 'name', 'Nome', EVENT_MAX_NAME)
+    : existing.name;
   const status = eventStatusField(payload, existing.status);
   const rawDate = payload.exam_date;
   if (rawDate !== null && rawDate !== undefined && rawDate !== '') {

@@ -223,7 +223,10 @@ export function createEvent(api: ApiClient, input: EventCreateInput): Promise<Ex
   return api.post<ExamEvent>('/events', input);
 }
 
-/** `PUT /events/{id}`: name and status; without `status` the API keeps the stored one (RN016). */
+/**
+ * `PUT /events/{id}`: name and status; without `status` the API keeps the stored one (RN016),
+ * and without `name` the stored name (#221).
+ */
 export function updateEvent(
   api: ApiClient,
   id: string,
@@ -1997,7 +2000,8 @@ export interface UpdateEventVariables {
 
 /**
  * `PUT /events/{id}` (§ 6.5, RN016): name and status; a closed event may be reopened. Without
- * `status` the API keeps the stored one (the edit form, when the status was not changed, #212).
+ * `status` the API keeps the stored one (the edit form, when the status was not changed, #212);
+ * without `name`, the stored name ("Encerrar" / "Reabrir", which send only the status, #221).
  */
 export function useUpdateEvent() {
   const api = useApi();
