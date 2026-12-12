@@ -2,8 +2,8 @@
  * The requirement profile in the event form model (§ 6.5, § 3.4, RN016; #144, step 4d-2b): the
  * values (the main one on a new event, the event's own on an edit), the bodies (`profile_id` only
  * when it is not the main one on a `POST`, only when changed on a `PUT`), the options of the
- * select (the ready profiles, in the order of the API, with the current value always among them)
- * and the refusals shown in the field.
+ * select (the ready profiles, in the order of the API, with the current value always among them),
+ * the refusals shown in the field and the field of each refusal for the focus after it.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -26,6 +26,7 @@ import {
   newEventValues,
   profileChoiceLabel,
   profileChoices,
+  refusedField,
   updateInputOf,
 } from '../../../src/features/events/eventFormModel';
 import { makeEvent } from './helpers';
@@ -174,6 +175,49 @@ describe('event form model, requirement profile (#144)', () => {
       null,
     ]) {
       expect(isProfileRefusal(other)).toBe(false);
+    }
+  });
+
+  it('rn016 the field of each refusal, for the focus after it; none for the others ("Salvar")', () => {
+    for (const refusal of [
+      new ApiError(404, MSG_PROFILE_NOT_FOUND),
+      new ApiError(409, MSG_EVENT_PROFILE_COPYING),
+      new ApiError(409, MSG_EVENT_PROFILE_DELETING),
+      new ApiError(409, MSG_EVENT_PROFILE_LOCKED),
+      new ApiError(400, 'Perfil: valor inválido'),
+    ]) {
+      expect(refusedField(refusal), refusal.message).toBe('profileId');
+    }
+    const fields: readonly (readonly [string, string])[] = [
+      ['Campo obrigatório: Nome', 'name'],
+      ['Nome: máximo de 80 caracteres', 'name'],
+      ['Nome: valor inválido', 'name'],
+      ['Campo obrigatório: Data do exame', 'examDate'],
+      ['Data do exame: data inválida (use AAAA-MM-DD)', 'examDate'],
+      ['Situação: valor inválido', 'status'],
+    ];
+    for (const [message, field] of fields) {
+      expect(refusedField(new ApiError(400, message)), message).toBe(field);
+    }
+    for (const other of [
+      new ApiError(409, 'Outra alteração está em andamento. Tente de novo.'),
+      new ApiError(
+        409,
+        'Não é possível encerrar o evento com exames em andamento. Decida ou remova a presença de 1 aluno primeiro.',
+      ),
+      new ApiError(503, 'Sistema ocupado no momento. Tente de novo em instantes.'),
+      new ApiError(404, 'Evento não encontrado'),
+      new ApiError(403, 'Esta área é dos examinadores'),
+      // The date never goes on an edit; nothing on the screen to fix: "Salvar".
+      new ApiError(400, 'A data do evento não pode ser alterada'),
+      // Only the API's 400: the same text with another status is not about the field.
+      new ApiError(409, 'Nome: máximo de 80 caracteres'),
+      new ApiError(400, 'Nomear: outro campo'),
+      new Error('Nome: máximo de 80 caracteres'),
+      null,
+      undefined,
+    ]) {
+      expect(refusedField(other)).toBeUndefined();
     }
   });
 

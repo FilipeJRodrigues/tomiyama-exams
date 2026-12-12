@@ -202,6 +202,34 @@ export function isProfileRefusal(error: unknown): boolean {
   return error instanceof ApiError && error.status === 400 && error.message.startsWith('Perfil:');
 }
 
+/**
+ * The labels of the other fields in the API's messages (`domain/events.py`): a 400 "Campo
+ * obrigatório: {label}" or "{label}: …" (a blank name for the API, a name too long, a date or
+ * status it does not take). The screen checks the name and the date first, so they are rare.
+ */
+const API_FIELD_LABELS: readonly (readonly [string, EventField])[] = [
+  ['Nome', 'name'],
+  ['Data do exame', 'examDate'],
+  ['Situação', 'status'],
+];
+
+/**
+ * The field a refusal of the API is about, for the focus after it (§ 6.7): the profile for its
+ * refusals (`isProfileRefusal`), or the field of a 400 about one of the others. `undefined` for
+ * any other refusal (the 409 "Outra alteração está em andamento", the 409 of the closing with
+ * exams in progress, the event gone, the system busy, no connection, a 403): the focus goes to
+ * "Salvar" then, for a new try.
+ */
+export function refusedField(error: unknown): EventField | undefined {
+  if (isProfileRefusal(error)) return 'profileId';
+  if (!(error instanceof ApiError) || error.status !== 400) return undefined;
+  const found = API_FIELD_LABELS.find(
+    ([label]) =>
+      error.message === `Campo obrigatório: ${label}` || error.message.startsWith(`${label}:`),
+  );
+  return found?.[1];
+}
+
 /** Python counts code points, not UTF-16 units: keep the same limit as the API. */
 function lengthOf(text: string): number {
   return Array.from(text).length;

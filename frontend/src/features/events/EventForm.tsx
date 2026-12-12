@@ -28,6 +28,7 @@ import {
   isReadyProfile,
   profileChoiceLabel,
   profileChoices,
+  refusedField,
   validateEventForm,
   type EventField,
   type EventFormErrors,
@@ -72,7 +73,8 @@ interface Props {
  * deleted, the event got exams, a 400 of the field) shows in the field: the profile chosen goes
  * back to the loaded one when the profiles read again no longer have it ready, and after the 409
  * of the lock the field is read only with the loaded profile, so a new try of the rest of the form
- * no longer sends it.
+ * no longer sends it. After any refusal, a lost focus goes back into the dialog: to the field of
+ * the refusal or to "Salvar" (`refusedField`).
  */
 export function EventForm({
   initialValues,
@@ -109,6 +111,8 @@ export function EventForm({
   const readOnlyProfile = profileLocked || lockRefused;
   const hasApiError = error !== null && error !== undefined;
   const profileRefused = hasApiError && isProfileRefusal(error);
+  /** The field the last refusal is about, for the focus after it; none: "Salvar". */
+  const refused = hasApiError ? refusedField(error) : undefined;
 
   // A new answer of the API. The 409 of the lock (RN016): nothing was written and the event has
   // exams now, so the profile goes back to the loaded one and is read only; a new try of the rest
@@ -141,14 +145,18 @@ export function EventForm({
   const profilesLoading = listed === undefined && !profiles.isError;
   const profilesFailed = listed === undefined && profiles.isError;
 
-  // A refusal of the profile: "Salvar" was disabled while it went (a browser takes the focus away
-  // from it, and the dialog's focus trap does not bring it back), so a lost focus goes to the
-  // field, or to "Salvar" when the field is read only (the lock), for a new try (§ 6.7). A focus
-  // the examiner has elsewhere stays. Other refusals keep the focus as before.
+  // Any refusal of the API: "Salvar" was disabled while it went (a browser takes the focus away
+  // from it, and the dialog's focus trap does not bring it back, so the next Tab would go behind
+  // the dialog), so a lost focus goes back into the dialog (§ 6.7): to the field the refusal is
+  // about (the profile, or the field of a 400 such as the name's), or else to "Salvar", for a new
+  // try (the 409 "Outra alteração…", the 409 of the closing with exams in progress, a 503). The
+  // profile read only (the lock) takes no focus: "Salvar" then. A focus the examiner put elsewhere
+  // in the dialog stays.
   useEffect(() => {
-    if (!profileRefused || saving) return;
-    focusIfLost(readOnlyProfile ? submitRef.current : profileRef.current);
-  }, [error, saving, profileRefused, readOnlyProfile]);
+    if (error === null || error === undefined || saving) return;
+    const field = refused === 'profileId' && readOnlyProfile ? undefined : refused;
+    focusIfLost(field ? document.getElementById(`${fieldPrefix}-${field}`) : submitRef.current);
+  }, [error, saving, refused, readOnlyProfile, fieldPrefix]);
 
   // Before `useRetryFocus`, whose effect reads it: the field, or "Salvar" when the field is read
   // only (a disabled select takes no focus).
