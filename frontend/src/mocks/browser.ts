@@ -17,6 +17,7 @@ export async function startMockWorker(baseUrl: string): Promise<void> {
         stalledCopy: true,
         profileInUse: true,
         stalledDeletion: true,
+        openProfileEvent: true,
       }),
     }),
   );
