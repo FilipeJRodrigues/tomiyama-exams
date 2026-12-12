@@ -21,7 +21,10 @@
  * deleted and their stalled copy or deletion resumed (`handlers/requirement_profiles.py`,
  * `domain/requirement_profiles.py`, #144; a copy or a deletion going on advances on each read of
  * its profile)
- * and the events CRUD (`handlers/events.py`, `domain/events.py`: RN016). The academy screen (§ 6.6) gets the logos
+ * and the events CRUD (`handlers/events.py`, `domain/events.py`: RN016), with the requirement
+ * profile of each event (#144: ready to be chosen, fixed once the event has exams) and the
+ * read-only `has_exams` in every answer with an event (step 4d-1; the exam sheet and its marking
+ * use the event's profile). The academy screen (§ 6.6) gets the logos
  * (`handlers/logos.py`, `parse_image_upload` in `domain/images.py`: RN012), with a data URL
  * in place of the pre-signed S3 URL.
  */
@@ -66,6 +69,7 @@ import {
   mockCopiedRequirementId,
   mockCopyOf,
   type MockDb,
+  type MockEvent,
   type MockLogo,
   type MockStudent,
 } from './data';
@@ -185,6 +189,12 @@ const MSG_MAIN_PROFILE_DELETE = 'O perfil principal não pode ser excluído';
 const MSG_PROFILE_IN_USE = 'O perfil é usado por um evento e não pode ser excluído';
 const MSG_DELETE_COPY_IN_PROGRESS =
   'A cópia deste perfil está em andamento. Aguarde o fim da cópia para excluí-lo.';
+const MSG_EVENT_PROFILE_COPYING =
+  'O perfil ainda está sendo copiado. Aguarde o fim da cópia para usá-lo em um evento.';
+const MSG_EVENT_PROFILE_DELETING =
+  'O perfil está sendo excluído e não pode ser usado em um evento.';
+const MSG_EVENT_PROFILE_LOCKED =
+  'O perfil de requisitos do evento não pode ser alterado depois que o evento tem exames';
 const MSG_PROFILE_IS_COPY_SOURCE =
   'O perfil está sendo copiado para outro perfil. Aguarde o fim da cópia, ou exclua o perfil em cópia, para excluí-lo.';
 /** `MAX_PATH_ID_BYTES` of `handlers/http.py`: a longer path id is a 404 before any read. */
@@ -526,17 +536,35 @@ function listProfiles(db: MockDb): RequirementProfile[] {
 }
 
 /**
- * Like `profile_id_field`: absent, `null` or blank is the main profile; any other value that
- * is not a string, or one too long, is refused (400).
+ * Like `profile_id_field`: absent, `null` or blank is `null`; any other value that is not a
+ * string, or one too long, is refused (400); else the id, trimmed.
  */
-function profileIdField(payload: Payload): string {
+function optionalProfileIdField(payload: Payload): string | null {
   const value = payload.profile_id;
-  if (isBlank(value)) return MAIN_PROFILE_ID;
+  if (isBlank(value)) return null;
   if (typeof value !== 'string') throw new MockValidationError(MSG_PROFILE_FIELD);
   if (lengthOf(value.trim()) > MAX_PROFILE_ID) {
     throw new MockValidationError(`Perfil: máximo de ${MAX_PROFILE_ID} caracteres`);
   }
   return value.trim();
+}
+
+/** `optionalProfileIdField`, where absent, `null` or blank is the main profile. */
+function profileIdField(payload: Payload): string {
+  return optionalProfileIdField(payload) ?? MAIN_PROFILE_ID;
+}
+
+/**
+ * Like `_check_profile` of `handlers/events.py` (`resolve_profile`, `check_profile_usable`): an
+ * event starts using a profile only when it exists (404; the id compared exactly) and is ready
+ * (409 while it is being deleted, or while it copies, stalled or not).
+ */
+function eventProfileRefusal(db: MockDb, profileId: string): Response | null {
+  const profile = findProfile(db, profileId);
+  if (!profile) return errorResponse(404, MSG_PROFILE_NOT_FOUND);
+  if (profile.status === 'DELETING') return errorResponse(409, MSG_EVENT_PROFILE_DELETING);
+  if (profile.status !== 'READY') return errorResponse(409, MSG_EVENT_PROFILE_COPYING);
+  return null;
 }
 
 /**
@@ -679,7 +707,7 @@ function deletionRefusal(db: MockDb, profile: RequirementProfile): Response | nu
   ) {
     return errorResponse(409, MSG_PROFILE_IS_COPY_SOURCE);
   }
-  if (db.events.some((event) => (event.profile_id ?? MAIN_PROFILE_ID) === profile.id)) {
+  if (db.events.some((event) => eventProfileOf(event) === profile.id)) {
     return errorResponse(409, MSG_PROFILE_IN_USE);
   }
   return null;
@@ -901,11 +929,16 @@ function eventStatusField(payload: Payload, fallback: EventStatus): EventStatus 
   return status;
 }
 
-/** Like `create_event`: name, then date, then status (default `OPEN`). */
-function buildEvent(payload: Payload): ExamEvent {
+/**
+ * Like `create_event`: name, then date, then status (default `OPEN`), then the profile (default:
+ * the main one, stored as the API stores it). `has_exams` in the body is ignored, as `id` and
+ * `created_at`. Whether the profile may be used is checked by the caller (`eventProfileRefusal`).
+ */
+function buildEvent(payload: Payload): MockEvent {
   const name = requiredStr(payload, 'name', 'Nome', EVENT_MAX_NAME);
   const examDate = dateField(payload, 'exam_date', 'Data do exame');
   const status = eventStatusField(payload, 'OPEN');
+  const profileId = profileIdField(payload);
   const now = utcNowIso();
   return {
     id: crypto.randomUUID(),
@@ -914,6 +947,7 @@ function buildEvent(payload: Payload): ExamEvent {
     status,
     created_at: now,
     updated_at: now,
+    profile_id: profileId,
   };
 }
 
@@ -926,11 +960,14 @@ function editsEventName(payload: Payload): boolean {
 }
 
 /**
- * Like `update_event`: name and status (a closed event may be reopened); the same
+ * Like `update_event`: name, status (a closed event may be reopened) and profile; the same
  * `exam_date` may be resent, another one is refused. Checked in the API's order: `name` (only
- * when sent: blank is still "Campo obrigatório: Nome"), `status`, then `exam_date`.
+ * when sent: blank is still "Campo obrigatório: Nome"), `status`, `exam_date`, then
+ * `profile_id` (absent, `null` or blank keeps the stored one). Only another profile is written,
+ * as the API writes `profile_id` only in a change of profile; the caller checks it
+ * (`eventProfileRefusal`, the event's exams). `has_exams` in the body is ignored.
  */
-function applyEventUpdate(existing: ExamEvent, payload: Payload): ExamEvent {
+function applyEventUpdate(existing: MockEvent, payload: Payload): MockEvent {
   const name = editsEventName(payload)
     ? requiredStr(payload, 'name', 'Nome', EVENT_MAX_NAME)
     : existing.name;
@@ -940,12 +977,42 @@ function applyEventUpdate(existing: ExamEvent, payload: Payload): ExamEvent {
     const examDate = dateField(payload, 'exam_date', 'Data do exame');
     if (examDate !== existing.exam_date) throw new MockValidationError(MSG_EVENT_DATE_LOCKED);
   }
-  return { ...existing, name, status, updated_at: utcNowIso() };
+  const requested = optionalProfileIdField(payload);
+  const changesProfile = requested !== null && requested !== eventProfileOf(existing);
+  return {
+    ...existing,
+    name,
+    status,
+    updated_at: utcNowIso(),
+    ...(changesProfile ? { profile_id: requested } : {}),
+  };
+}
+
+/** Like `ExamEvent.profile_id` as read: an event stored without one is the main profile's. */
+function eventProfileOf(event: MockEvent): string {
+  return event.profile_id ?? MAIN_PROFILE_ID;
+}
+
+/**
+ * Like the `exam_count` of the event, as `has_exams` and the lock of its profile read it (#144,
+ * step 4d-1): an attendance adds an exam (RN005), its removal takes it away (RN020, also when
+ * closing, #211), and a decided exam stays. So whether the event has exams is whether it has any.
+ */
+function eventHasExams(db: MockDb, eventId: string): boolean {
+  return db.exams.some((exam) => exam.event_id === eventId);
+}
+
+/**
+ * Like `ExamEvent.to_dict`: the stored event with its profile (`main` when stored without one)
+ * and `has_exams`, computed now from its exams (a `has_exams` stored by hand is ignored).
+ */
+function eventView(db: MockDb, event: MockEvent): ExamEvent {
+  return { ...event, profile_id: eventProfileOf(event), has_exams: eventHasExams(db, event.id) };
 }
 
 /** Like `sort_events`: most recent `exam_date` first, then the newest created, then id. */
-function sortEvents(events: ExamEvent[]): ExamEvent[] {
-  const key = (event: ExamEvent) => `${event.exam_date}|${event.created_at}|${event.id}`;
+function sortEvents(events: MockEvent[]): MockEvent[] {
+  const key = (event: MockEvent) => `${event.exam_date}|${event.created_at}|${event.id}`;
   return [...events].sort((a, b) => (key(a) < key(b) ? 1 : key(a) > key(b) ? -1 : 0));
 }
 
@@ -986,14 +1053,18 @@ function examSummary(items: readonly ExamSheetItem[]): ExamSummary {
   return { THEORY: kindSummary(items, 'THEORY'), PRACTICE: kindSummary(items, 'PRACTICE') };
 }
 
-/** Like `get_exam_sheet`: the exam, the event, the student, the target belt and the items. */
-function examSheet(db: MockDb, event: ExamEvent, exam: Exam): ExamSheet {
+/**
+ * Like `get_exam_sheet`: the exam, the event, the student, the target belt and the items. The
+ * items are the target belt's in the event's profile (`sheet_profile_id`, #144): those of another
+ * profile, the main one included, are not on the sheet nor in the percentage.
+ */
+function examSheet(db: MockDb, event: MockEvent, exam: Exam): ExamSheet {
   const item = db.students.find((candidate) => candidate.student.id === exam.student_id);
-  // The sheet takes the items of the event's profile: here, always the main one.
+  const profileId = eventProfileOf(event);
   const items: ExamSheetItem[] = db.requirements
     .filter(
       (requirement) =>
-        requirement.belt_id === exam.target_belt_id && profileOf(requirement) === MAIN_PROFILE_ID,
+        requirement.belt_id === exam.target_belt_id && profileOf(requirement) === profileId,
     )
     .sort((a, b) => a.sort_order - b.sort_order)
     .map((requirement) => {
@@ -1012,7 +1083,7 @@ function examSheet(db: MockDb, event: ExamEvent, exam: Exam): ExamSheet {
     });
   return {
     exam: examView(db, exam),
-    event: { ...event },
+    event: eventView(db, event),
     student: item
       ? {
           id: item.student.id,
@@ -1027,7 +1098,7 @@ function examSheet(db: MockDb, event: ExamEvent, exam: Exam): ExamSheet {
 }
 
 type MarkingContext =
-  { error: Response } | { error: null; event: ExamEvent; exam: Exam; requirementId: string };
+  { error: Response } | { error: null; event: MockEvent; exam: Exam; requirementId: string };
 
 /** Like `_marking_context`: 404 for the event, the exam, then the requirement. */
 function markingContext(
@@ -1045,13 +1116,19 @@ function markingContext(
   return { error: null, event, exam, requirementId: requirement.id };
 }
 
-/** Like `ensure_can_mark`: decided exam (RN010), closed event (RN016), item of another belt. */
-function markingRefusal(db: MockDb, event: ExamEvent, exam: Exam, requirementId: string) {
+/**
+ * Like `ensure_can_mark`: decided exam (RN010), closed event (RN016), item of another belt (whatever
+ * its profile), item of a profile other than the event's (#144; the main one's too, in an event of
+ * another profile).
+ */
+function markingRefusal(db: MockDb, event: MockEvent, exam: Exam, requirementId: string) {
   if (exam.status !== 'IN_PROGRESS') return errorResponse(409, MSG_EXAM_DECIDED);
   if (event.status !== 'OPEN') return badRequest(MSG_EVENT_CLOSED);
   const requirement = db.requirements.find((candidate) => candidate.id === requirementId);
   if (requirement?.belt_id !== exam.target_belt_id) return badRequest(MSG_ITEM_NOT_IN_BELT);
-  if (profileOf(requirement) !== MAIN_PROFILE_ID) return badRequest(MSG_ITEM_NOT_IN_PROFILE);
+  if (profileOf(requirement) !== eventProfileOf(event)) {
+    return badRequest(MSG_ITEM_NOT_IN_PROFILE);
+  }
   return null;
 }
 
@@ -1441,17 +1518,21 @@ export function createHandlers({
       const claims = claimsFrom(request);
       if (!claims) return unauthorized();
       if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
-      return HttpResponse.json(sortEvents(db.events));
+      return HttpResponse.json(sortEvents(db.events).map((event) => eventView(db, event)));
     }),
 
     http.post(url('/events'), ({ request }) => {
       const claims = claimsFrom(request);
       if (!claims) return unauthorized();
       if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
+      // Like `create_event` (#144): 400 of the body, then 404 or 409 of the profile chosen.
       return withValidation(async () => {
         const created = buildEvent(await readPayload(request));
+        const refusal = eventProfileRefusal(db, eventProfileOf(created));
+        if (refusal) return refusal;
         db.events.push(created);
-        return HttpResponse.json(created, { status: 201 });
+        // A new event has no exams: `has_exams` false.
+        return HttpResponse.json(eventView(db, created), { status: 201 });
       });
     }),
 
@@ -1461,7 +1542,7 @@ export function createHandlers({
       if (!isExaminer(claims)) return errorResponse(403, MSG_EXAMINERS_ONLY);
       const event = db.events.find((candidate) => candidate.id === params.id);
       if (!event) return errorResponse(404, MSG_EVENT_NOT_FOUND);
-      return HttpResponse.json(event);
+      return HttpResponse.json(eventView(db, event));
     }),
 
     http.put(url('/events/:id'), ({ request, params }) => {
@@ -1471,18 +1552,30 @@ export function createHandlers({
       const index = db.events.findIndex((candidate) => candidate.id === params.id);
       const existing = db.events[index];
       if (!existing) return errorResponse(404, MSG_EVENT_NOT_FOUND);
+      // In the order of `update_event` (`backend/README.md`, "Ordem das recusas do `PUT
+      // /events/{id}`"): 404 of the event, 400 of the body, then a change of profile (404 or 409
+      // of the new profile, 409 of an event with exams) or the closing (409 with exams in
+      // progress). Nothing of the request is saved in a refusal, not even the name or the status.
       return withValidation(async () => {
         const updated = applyEventUpdate(existing, await readPayload(request));
-        // RN008a/RN016 (#198): an open event is not closed while an exam is in progress there;
-        // nothing of the request is saved. Renaming a closed event is still accepted.
-        if (existing.status === 'OPEN' && updated.status === 'CLOSED') {
+        if (eventProfileOf(updated) !== eventProfileOf(existing)) {
+          const refusal = eventProfileRefusal(db, eventProfileOf(updated));
+          if (refusal) return refusal;
+          // RN016 (#144): the profile is fixed once the event has exams. Without exams there is
+          // none in progress either, so a closing in the same request needs no other check.
+          if (eventHasExams(db, existing.id)) return errorResponse(409, MSG_EVENT_PROFILE_LOCKED);
+        } else if (existing.status === 'OPEN' && updated.status === 'CLOSED') {
+          // RN008a/RN016 (#198): an open event is not closed while an exam is in progress there.
+          // Renaming a closed event is still accepted.
           const inProgress = db.exams.filter(
             (exam) => exam.event_id === existing.id && exam.status === 'IN_PROGRESS',
           ).length;
           if (inProgress > 0) return errorResponse(409, closingRefusalMessage(inProgress));
         }
         db.events[index] = updated;
-        return HttpResponse.json(updated);
+        // `has_exams` as the API answers it: none after a change of profile, the event's exams
+        // otherwise (read and written at once here).
+        return HttpResponse.json(eventView(db, updated));
       });
     }),
 
@@ -1493,9 +1586,7 @@ export function createHandlers({
       const existing = db.events.find((candidate) => candidate.id === params.id);
       if (!existing) return errorResponse(404, MSG_EVENT_NOT_FOUND);
       // RN016: an event with exams is never deleted (the exams keep the history).
-      if (db.exams.some((exam) => exam.event_id === existing.id)) {
-        return errorResponse(409, MSG_EVENT_HAS_EXAMS);
-      }
+      if (eventHasExams(db, existing.id)) return errorResponse(409, MSG_EVENT_HAS_EXAMS);
       db.events = db.events.filter((candidate) => candidate.id !== existing.id);
       return new HttpResponse(null, { status: 204 });
     }),
@@ -1554,9 +1645,10 @@ export function createHandlers({
           const item = db.students.find((candidate) => candidate.student.id === exam.student_id);
           if (item) item.examCount = Math.max(0, item.examCount - 1);
         }
-        const closed: ExamEvent = { ...existing, status: 'CLOSED', updated_at: utcNowIso() };
+        const closed: MockEvent = { ...existing, status: 'CLOSED', updated_at: utcNowIso() };
         db.events[index] = closed;
-        return HttpResponse.json({ event: closed, removed_count: exams.length });
+        // `has_exams` after the removals: the decided exams stay.
+        return HttpResponse.json({ event: eventView(db, closed), removed_count: exams.length });
       });
     }),
 
