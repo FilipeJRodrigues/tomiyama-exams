@@ -155,6 +155,15 @@ def exams_to_remove(exams: Iterable[Exam], requested: Sequence[AttendanceToRemov
     return chosen
 
 
-def closed_event(event: ExamEvent, now_iso: str) -> ExamEvent:
-    """Return the event as the closing leaves it: ``CLOSED``, ``updated_at`` now, the rest kept."""
-    return replace(event, status=EventStatus.CLOSED, updated_at=now_iso)
+def closed_event(event: ExamEvent, now_iso: str, *, has_exams: bool) -> ExamEvent:
+    """Return the event as the closing leaves it: ``CLOSED``, ``updated_at`` now, the rest kept.
+
+    Args:
+        event: The event as read (open).
+        now_iso: The new ``updated_at``.
+        has_exams: Whether the event still has exams after the removals
+            (#144, step 4d-1): the caller computes it from the counters the
+            transaction was conditioned on and wrote, not from the read, which
+            still counted the removed exams.
+    """
+    return replace(event, status=EventStatus.CLOSED, updated_at=now_iso, has_exams=has_exams)

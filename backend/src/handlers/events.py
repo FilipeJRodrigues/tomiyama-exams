@@ -18,7 +18,11 @@
   the body (RN016, RN020; decision of 2026-12-02, #211).
 
 The event chooses the requirement profile of its exam sheets (#144, decision
-of 2026-11-12): the profile must exist (404) and be ``READY`` (409).
+of 2026-11-12): the profile must exist (404) and be ``READY`` (409). Every
+answer that brings an event has the read-only ``has_exams`` (#144, step
+4d-1): whether the change of profile would be refused, as of the read (see
+``update_event`` and ``close_with_removals`` for their answers). It only
+informs; the write still checks the lock.
 
 Order of the refusals of ``PUT /events/{id}``: 401/403, invalid id or event
 not found (404), body or field invalid (400; the fields are checked against
@@ -31,6 +35,7 @@ transaction (409 "try again"). Nothing is written in any of them.
 """
 
 import logging
+from dataclasses import replace
 from typing import Any
 
 from domain import dates
@@ -116,7 +121,7 @@ def _name_option(keep_name: bool) -> dict[str, bool]:
     return {"keep_name": True} if keep_name else {}
 
 
-def _close_event(updated: ExamEvent, keep_name: bool) -> None:
+def _close_event(updated: ExamEvent, keep_name: bool) -> bool:
     """Write the edit that takes the event from open to closed, without exams in progress.
 
     ``exam_count`` and ``exam_removals`` are read before the exams are
@@ -127,6 +132,11 @@ def _close_event(updated: ExamEvent, keep_name: bool) -> None:
     refused, the exams are counted again and the answer is the 409 with the
     new count. Nothing of the edit is written in a refusal.
 
+    Returns:
+        ``has_exams`` at the instant of the write (#144, step 4d-1): from the
+        ``exam_count`` the write was conditioned on, later than the read at
+        the start of the request.
+
     Raises:
         ConflictError: If some exam is in progress, or the counter changed
             with no exam in progress by the second count (409 "try again").
@@ -136,7 +146,7 @@ def _close_event(updated: ExamEvent, keep_name: bool) -> None:
     counters = event_repo.get_exam_counters(updated.id)
     _ensure_no_exam_in_progress(updated.id)
     if event_repo.close_event(updated, counters, **_name_option(keep_name)):
-        return
+        return counters.has_exams
     _ensure_no_exam_in_progress(updated.id)
     # A counter moved, or a transaction kept holding the event, but nothing
     # is in progress any more (e.g. the new exam was decided or removed at
@@ -254,6 +264,12 @@ def update_event(event: Event, context: Any) -> Response:
     none of the writes writes it. The answer is the event as the request
     built it, so its ``name`` is the one read at the start of the request,
     which a rename written in between makes old (as in #162).
+
+    ``has_exams`` of the answer (#144, step 4d-1), without an extra read: the
+    one read at the start of the request, like the rest of the answer, but
+    where the write itself pins it: False after a change of profile (written
+    only while ``exam_count`` is zero or absent) and, when closing, the one of
+    the ``exam_count`` read just before the write and held by its condition.
     """
     user = current_user(event)
     require_examiner(user)
@@ -261,6 +277,7 @@ def update_event(event: Event, context: Any) -> Response:
     payload = json_body(event)
     updated = event_rules.update_event(existing, payload, now_iso=dates.utc_now_iso())
     keep_name = not event_rules.edits_name(payload)
+    has_exams = existing.has_exams
     if updated.profile_id != existing.profile_id:
         _check_profile(updated.profile_id)
         # Quick answer for exams already visible; the condition on
@@ -270,8 +287,10 @@ def update_event(event: Event, context: Any) -> Response:
         if exam_repo.event_has_exams(existing.id):
             raise ConflictError(MSG_EVENT_PROFILE_LOCKED)
         _change_profile(existing, updated, keep_name)
+        # Written only without exams (``NO_EXAMS_CONDITION``): none at the write.
+        has_exams = False
     elif event_rules.is_closing(existing, updated):
-        _close_event(updated, keep_name)
+        has_exams = _close_event(updated, keep_name)
     elif not updated.is_open:
         # Closed before and after: only if it is still closed when written.
         _keep_closed(updated, keep_name)
@@ -288,7 +307,7 @@ def update_event(event: Event, context: Any) -> Response:
         updated.status,
         updated.profile_id,
     )
-    return json_response(200, updated.to_dict())
+    return json_response(200, replace(updated, has_exams=has_exams).to_dict())
 
 
 @api_handler
@@ -399,5 +418,9 @@ def close_with_removals(event: Event, context: Any) -> Response:
         ", ".join(exam_ids) or "none",
     )
     answer_repo.start_cleanup_many(exam_ids)
-    closed = closing_rules.closed_event(exam_event, now_iso)
+    # The transaction held the counters as read and wrote them minus the
+    # removals: ``has_exams`` as it left them (the decided exams), not as read.
+    closed = closing_rules.closed_event(
+        exam_event, now_iso, has_exams=counters.after_closing(len(exams)).has_exams
+    )
     return json_response(200, {"event": closed.to_dict(), "removed_count": len(exams)})

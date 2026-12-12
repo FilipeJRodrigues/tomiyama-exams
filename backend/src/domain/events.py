@@ -20,6 +20,13 @@ removed, without reopening the event.
 The ``name`` of an edit is optional (``edits_name``; decision of 2026-12-11,
 #221): without it, the stored name is kept and is not written, so closing or
 reopening from the list does not undo a rename by another examiner.
+
+``has_exams`` tells whether the event has exams, so the form shows the profile
+read-only (§ 6.5; #144, step 4d-1). It is read-only and computed by the
+repository from the stored ``exam_count``, the very count the lock of the
+profile checks; it is never written, and ``create_event`` and ``update_event``
+ignore it in the body (like ``created_at``). It only informs: the change of
+profile is still checked by the write.
 """
 
 import uuid
@@ -39,6 +46,10 @@ from domain.requirement_profiles import (
 )
 
 MAX_NAME = 80
+
+# Read-only key of ``ExamEvent.to_dict`` (#144, step 4d-1): computed when the
+# event is read, left out of every write (``repository.events``).
+HAS_EXAMS = "has_exams"
 
 MSG_EVENT_NOT_FOUND = "Evento não encontrado"
 MSG_EVENT_HAS_EXAMS = "Evento possui exames registrados"
@@ -68,7 +79,10 @@ class ExamEvent:
     """An exam session; ``exam_date`` is the reference for age and waiting time.
 
     ``profile_id`` is the requirement profile of the event's exam sheets
-    (``main`` unless the event chose another one).
+    (``main`` unless the event chose another one). ``has_exams`` is whether
+    the stored event had exams when it was read (#144, step 4d-1): computed by
+    the repository from ``exam_count`` exactly as the lock of the profile
+    checks it, never stored. A new event has none.
     """
 
     id: str
@@ -78,6 +92,7 @@ class ExamEvent:
     created_at: str
     updated_at: str
     profile_id: str = MAIN_PROFILE_ID
+    has_exams: bool = False
 
     @property
     def is_open(self) -> bool:
@@ -85,7 +100,7 @@ class ExamEvent:
         return self.status == EventStatus.OPEN
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-serializable representation."""
+        """Return a JSON-serializable representation (``has_exams`` included: not to be stored)."""
         return {
             "id": self.id,
             "name": self.name,
@@ -94,6 +109,7 @@ class ExamEvent:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "profile_id": self.profile_id,
+            HAS_EXAMS: self.has_exams,
         }
 
 
@@ -120,6 +136,8 @@ def create_event(payload: dict[str, Any], now_iso: str) -> ExamEvent:
     """Build a new event; ``status`` defaults to ``OPEN`` and ``profile_id`` to the main profile.
 
     Whether the chosen profile exists and is ready is checked by the caller.
+    A new event has no exams (``has_exams`` False); ``has_exams``, ``id``,
+    ``created_at`` and ``updated_at`` in the body are ignored.
 
     Raises:
         ValidationError: If a field is invalid.
@@ -160,7 +178,8 @@ def update_event(existing: ExamEvent, payload: dict[str, Any], now_iso: str) -> 
     result has another ``profile_id`` than ``existing``, the caller checks
     the new profile and that the event has no exams. The fields are checked
     in this order: ``name`` (when sent), ``status``, ``exam_date``,
-    ``profile_id``.
+    ``profile_id``. ``has_exams`` is the one read (``existing``): the body's,
+    like ``id`` and ``created_at``, is ignored (#144, step 4d-1).
 
     Raises:
         ValidationError: If a field is invalid or ``exam_date`` changes.
