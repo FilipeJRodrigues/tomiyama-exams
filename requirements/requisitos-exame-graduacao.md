@@ -551,14 +551,17 @@ mensagem da API, e, se o perfil escolhido não está mais entre os prontos da li
 volta ao perfil carregado (no novo evento, ao principal) e a mensagem continua; evento que ganhou
 exames depois da leitura (409 *"O perfil de requisitos do evento não pode ser alterado depois que o
 evento tem exames"*) → a mensagem da API e o campo só para leitura com o perfil carregado (o foco
-vai para "Salvar"): nada foi gravado, e salvar de novo grava o resto, sem o perfil; um 400 do campo
-(a tela não o envia) também aparece nele. As outras recusas continuam acima dos campos. Depois de
-qualquer recusa, o foco que se perdeu volta à janela: ao campo da recusa (o perfil, ou o nome num
-400 dele) ou, nas demais, a "Salvar", para tentar de novo; um foco que o examinador pôs em outro
-lugar da janela não muda *(decisão do master)*. Enquanto os perfis carregam, o campo mostra o
-perfil atual (no novo evento, o principal) e *"Carregando os perfis de requisitos…"*; se a leitura falhar, *"Não foi possível carregar os perfis de
-requisitos."* com a mensagem e "Tentar de novo", e o formulário continua salvando com o perfil
-atual *(decisão do master)*.
+vai para "Salvar", também quando estava no próprio campo): nada foi gravado, e salvar de novo
+grava o resto, sem o perfil; um 400 do campo (a tela não o envia) também aparece nele. As outras
+recusas continuam acima dos campos. Depois de qualquer recusa, o foco que se perdeu volta à
+janela: ao campo da recusa (o perfil, ou o nome, a data do exame ou a situação num 400 deles) ou,
+nas demais, a "Salvar", para tentar de novo. Conta como perdido o foco num controle que a recusa
+deixou só para leitura (o perfil depois da trava); um foco que o examinador pôs em outro lugar da
+janela, num controle que funciona, não muda *(decisão do master)*. Enquanto os perfis carregam, o
+campo mostra o perfil atual (no novo evento, o principal) e *"Carregando os perfis de
+requisitos…"*; se a leitura falhar, *"Não foi possível carregar os perfis de requisitos."* com a
+mensagem e "Tentar de novo", e o formulário continua salvando com o perfil atual *(decisão do
+master)*.
 Requisitos com filtro por faixa (padrão: Branca/Cinza) e por tipo.
 "Encerrar" um evento aberto (na lista de Eventos e no Dia do exame) abre uma confirmação que
 primeiro conta os exames em andamento do evento: com algum, mostra *"Não é possível encerrar o

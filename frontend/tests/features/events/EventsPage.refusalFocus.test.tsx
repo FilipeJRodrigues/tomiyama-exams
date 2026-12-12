@@ -3,9 +3,10 @@
  * "Novo evento" and "Editar evento". "Salvar" is disabled while the request goes, and a browser
  * takes the focus away from it (`emulateFocusFixup`); after any refusal a lost focus goes back
  * into the dialog: to the field the refusal is about (the profile, or the field of a 400 such as
- * the name's), or else to "Salvar", for a new try. A focus the examiner put elsewhere in the
- * dialog while the request went stays there. The refusals of the profile keep their own cases in
- * `EventsPage.profile.test.tsx`.
+ * the name's), or else to "Salvar", for a new try. A focus on a control the refusal disabled (the
+ * profile after the 409 of the lock) counts as lost too. A focus the examiner put elsewhere in the
+ * dialog while the request went, on a control that works, stays there. The refusals of the
+ * profile keep their own cases in `EventsPage.profile.test.tsx`.
  *
  * The state while a request is on its way is checked with the response held (`gate`), never
  * with a delay.
@@ -15,7 +16,7 @@ import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { MSG_EVENT_PROFILE_COPYING } from '../../../src/api/queries';
+import { MSG_EVENT_PROFILE_COPYING, MSG_EVENT_PROFILE_LOCKED } from '../../../src/api/queries';
 import { MOCK_PROFILE_IDS, createMockDb } from '../../../src/mocks/data';
 import { createHandlers } from '../../../src/mocks/handlers';
 import { server, TEST_API_URL } from '../../msw-server';
@@ -245,5 +246,60 @@ describe('events screen, the focus after a refusal (§ 6.5, § 6.7, #144)', () =
       expect.stringContaining(MSG_EVENT_PROFILE_COPYING),
     );
     expect(profileSelect(dialog)).toHaveValue(SENSEI);
+  });
+
+  it('rn016 the 409 of the lock with the focus put on "Situação" while it went: the focus stays there, the profile read only', async () => {
+    const { user } = await openEvents();
+    const dialog = await openEdit(user, CHILDREN_NAME);
+    await waitFor(() => {
+      expect(Array.from(profileSelect(dialog).options).map((o) => o.textContent)).toContain(
+        'Principal',
+      );
+    });
+    const loaded = profileSelect(dialog).value;
+    await user.selectOptions(profileSelect(dialog), 'Principal');
+
+    await refused(
+      user,
+      dialog,
+      holdOnce('put', answer(409, MSG_EVENT_PROFILE_LOCKED)),
+      MSG_EVENT_PROFILE_LOCKED,
+      { whileSending: () => user.click(statusSelect(dialog)) },
+    );
+    // Only a focus on a control the refusal disabled counts as lost: "Situação" still works.
+    expect(statusSelect(dialog)).toHaveFocus();
+    expect(profileSelect(dialog)).toBeDisabled();
+    expect(profileSelect(dialog)).toHaveValue(loaded);
+  });
+
+  it('rn016 the 409 of the lock with the focus put on the profile while it went: "Salvar", not the field made read only; Tab and Shift+Tab stay in the dialog', async () => {
+    const { user } = await openEvents();
+    const dialog = await openEdit(user, CHILDREN_NAME);
+    await waitFor(() => {
+      expect(Array.from(profileSelect(dialog).options).map((o) => o.textContent)).toContain(
+        'Principal',
+      );
+    });
+    await user.selectOptions(profileSelect(dialog), 'Principal');
+
+    // This file's fixup only handles buttons: the select keeps the focus once disabled, as in a
+    // browser without the rule (the regression `144-foco-no-perfil-desabilitado-apos-trava` also
+    // checks a browser with it).
+    await refused(
+      user,
+      dialog,
+      holdOnce('put', answer(409, MSG_EVENT_PROFILE_LOCKED)),
+      MSG_EVENT_PROFILE_LOCKED,
+      { whileSending: () => user.click(profileSelect(dialog)) },
+    );
+    expect(profileSelect(dialog)).toBeDisabled();
+    expect(saveButton(dialog)).toHaveFocus();
+
+    await user.tab({ shift: true });
+    expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toHaveFocus();
+    await user.tab();
+    expect(saveButton(dialog)).toHaveFocus();
+    await user.tab();
+    expect(dialog).toContainElement(document.activeElement as HTMLElement | null);
   });
 });

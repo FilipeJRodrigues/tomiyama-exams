@@ -41,6 +41,19 @@ function apiErrorTitle(error: unknown): string {
     : 'Não foi possível salvar';
 }
 
+/**
+ * The focused element when it is a disabled control inside `container` (the profile made read
+ * only by the 409 of the lock while the examiner had put the focus on it), or null. Such a focus
+ * does nothing: the browsers that apply the HTML "focus fixup" drop it on the page, the others
+ * leave it on the control. A read-only input (`readOnly`, like the date on an edit) still takes
+ * the focus and is not one.
+ */
+function disabledFocusIn(container: HTMLElement | null): Element | null {
+  const active = document.activeElement;
+  if (active === null || container?.contains(active) !== true) return null;
+  return active.matches(':disabled') ? active : null;
+}
+
 interface Props {
   initialValues: EventFormValues;
   /** A new event chooses its date; an edit shows it read only (it never changes). */
@@ -74,7 +87,8 @@ interface Props {
  * back to the loaded one when the profiles read again no longer have it ready, and after the 409
  * of the lock the field is read only with the loaded profile, so a new try of the rest of the form
  * no longer sends it. After any refusal, a lost focus goes back into the dialog: to the field of
- * the refusal or to "Salvar" (`refusedField`).
+ * the refusal or to "Salvar" (`refusedField`); a focus on a control the refusal disabled (the
+ * profile after the lock) counts as lost.
  */
 export function EventForm({
   initialValues,
@@ -103,6 +117,7 @@ export function EventForm({
   const [seenError, setSeenError] = useState<unknown>(null);
   /** A refusal of the profile the examiner changed the field after: its message is gone. */
   const [editedAfter, setEditedAfter] = useState<unknown>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const profileRef = useRef<HTMLSelectElement>(null);
   const submitRef = useRef<HTMLButtonElement>(null);
   /** Where the focus goes once the profiles load after "Tentar de novo". */
@@ -150,12 +165,17 @@ export function EventForm({
   // the dialog), so a lost focus goes back into the dialog (§ 6.7): to the field the refusal is
   // about (the profile, or the field of a 400 such as the name's), or else to "Salvar", for a new
   // try (the 409 "Outra alteração…", the 409 of the closing with exams in progress, a 503). The
-  // profile read only (the lock) takes no focus: "Salvar" then. A focus the examiner put elsewhere
-  // in the dialog stays.
+  // profile read only (the lock) takes no focus: "Salvar" then. A focus on a control of the form
+  // that the refusal disabled counts as lost too (the examiner put it on the profile while the
+  // save went, and the lock made it read only): this runs right after the answer, while that
+  // control still holds it. A focus the examiner put elsewhere in the dialog, on a control that
+  // works, stays.
   useEffect(() => {
     if (error === null || error === undefined || saving) return;
     const field = refused === 'profileId' && readOnlyProfile ? undefined : refused;
-    focusIfLost(field ? document.getElementById(`${fieldPrefix}-${field}`) : submitRef.current);
+    focusIfLost(field ? document.getElementById(`${fieldPrefix}-${field}`) : submitRef.current, {
+      leaving: [disabledFocusIn(formRef.current)],
+    });
   }, [error, saving, refused, readOnlyProfile, fieldPrefix]);
 
   // Before `useRetryFocus`, whose effect reads it: the field, or "Salvar" when the field is read
@@ -230,6 +250,7 @@ export function EventForm({
 
   return (
     <form
+      ref={formRef}
       onSubmit={handleSubmit}
       noValidate
       aria-label={label}
