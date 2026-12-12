@@ -19,7 +19,7 @@ As cores citadas aqui estão em [colors.md](colors.md); a fonte, em [typography.
     - **durante um envio:** o botão que envia mostra o carregamento (`loading`) e os outros controles do formulário ou do diálogo ficam desabilitados até a resposta, como hoje;
     - **ação indisponível com o motivo escrito ao lado**, legível (≥ 4,5:1): "Baixar certificado" sem assinatura completa (§ 6.4), o botão que confirma a decisão enquanto as marcações ainda salvam;
     - **navegação nas pontas:** "Anterior" no primeiro aluno presente e "Próximo" no último, como hoje;
-    - **campo que só outro perfil altera**, com o motivo escrito e o valor legível (≥ 4,5:1): o seletor de sensei da Academia para quem não é master (§ 6.6), como hoje (`READ_ONLY_SELECT_STYLES` em `AcademyForm.tsx`).
+    - **campo que só outro perfil altera**, com o motivo escrito e o valor legível (≥ 4,5:1): o seletor de sensei da Academia para quem não é master (§ 6.6) e o perfil de requisitos do evento que já tem exames (§ 6.5), com o estilo compartilhado `READ_ONLY_SELECT_STYLES` de `src/app/readOnlySelect.ts`.
   - **campo de texto somente leitura:** prefira `readOnly` a `disabled` (o valor fica legível e focável), como a data no formulário de evento (`EventForm.tsx`).
 
 ### Selos, seletores, campos e cartões
