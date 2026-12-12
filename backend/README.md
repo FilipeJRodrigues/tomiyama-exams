@@ -839,12 +839,22 @@ Cada perfil novo soma cerca de 212 KB de itens à tabela (cerca de 310 bytes por
 - Os exames em andamento de eventos encerrados antes desta regra continuam decidíveis pelo sensei (veja "Evento encerrado (RN008a)" em "Decisão do sensei") e, desde o #210 (decisão do responsável de 2026-12-02), também podem ter a presença removida direto no evento encerrado, sem reabrir (veja "Remoção de presença (RN020)"). Para encerrar um evento **aberto** pelo `PUT`, continua valendo decidir ou remover a presença de cada exame em andamento antes; ou o evento é encerrado removendo as presenças pendentes num pedido só (`POST /events/{id}/close`, #211).
 - Limite de capacidade do DynamoDB que persistiu na leitura dos contadores, na contagem, na gravação (do encerramento, do renomear evento encerrado ou da edição de evento aberto) ou na releitura do evento depois de uma gravação recusada → 503 "Sistema ocupado no momento. Tente de novo em instantes." e nada é gravado. A contagem custa a leitura consistente dos exames do evento (cerca de 0,5 KB cada: uma RCU a cada 8 exames), só no encerramento.
 
-Todas as rotas que devolvem o evento (`GET /events`, `POST /events`, `GET`/`PUT /events/{id}` e o campo `event` da ficha do exame) trazem o `profile_id`:
+Todas as rotas que devolvem o evento (`GET /events`, `POST /events`, `GET`/`PUT /events/{id}`, o campo `event` do `POST /events/{id}/close` e o campo `event` da ficha do exame) trazem o `profile_id` e o `has_exams`:
 
 ```json
 {"id": "…", "name": "Exame março/2027", "exam_date": "2027-03-20", "status": "OPEN",
- "profile_id": "main", "created_at": "…", "updated_at": "…"}
+ "profile_id": "main", "created_at": "…", "updated_at": "…", "has_exams": false}
 ```
+
+**Evento com exames (`has_exams`; RN016, § 6.5; #144, etapa 4d-1).** Booleano, só de leitura: diz se o evento tem exames, para o formulário mostrar o perfil de requisitos só para leitura sem uma leitura a mais.
+
+- **A conta é a da trava.** `has_exams` é `true` exatamente quando a gravação da troca de perfil a recusaria: o `exam_count` do evento existe e é diferente de zero (a condição da troca é `exam_count` ausente ou zero; veja "Trava sob concorrência" abaixo). Esse contador sobe 1 a cada presença (RN005) e desce 1 a cada remoção de presença (RN020), então um evento cuja única presença foi removida volta a `false`. Evento gravado antes do contador (sem `exam_count`) vale `false`, como para a trava. O valor é calculado do item lido em cada rota, sem leitura extra: as leituras que montam o evento (`GetItem`, o `Scan` da lista e o `BatchGetItem`) leem o item inteiro, sem `ProjectionExpression`, então nenhuma precisou mudar.
+- **Só informa.** A trava continua sendo conferida na gravação. O valor pode estar desatualizado (uma presença confirmada depois da leitura), e o 409 "O perfil de requisitos do evento não pode ser alterado depois que o evento tem exames" continua valendo; a tela deve mostrar esse 409 quando vier. Um exame gravado sem passar pelo contador também não entraria no `has_exams` (nem na condição), mas a consulta prévia em `Exams` do `PUT` ainda recusaria a troca; o contador existe desde a primeira versão da presença, então isso só aconteceria com dado posto à mão.
+- **Nunca é gravado** no item, e `has_exams` no corpo do `POST` ou do `PUT` é ignorado, como `id` e `created_at`: não muda a resposta, o item nem a trava. Um atributo `has_exams` posto à mão no item também é ignorado na leitura.
+- **No `POST /events`:** sempre `false`.
+- **No `PUT /events/{id}`:** o valor lido no começo do pedido, como o resto da resposta, menos onde a própria gravação o fixa: depois de uma **troca de perfil**, `false` (a gravação só passa com `exam_count` zero ou ausente naquele instante); num **encerramento** (aberto → encerrado), o do `exam_count` lido logo antes da gravação, que é condicionada a ele (veja "Encerrar exige não haver exame em andamento"). Nas outras edições (renomear, reabrir, manter encerrado), uma presença ou remoção entre a leitura e a gravação deixa o valor da resposta atrás do gravado; a próxima leitura (`GET /events/{id}` ou a lista) traz o atual.
+- **No `POST /events/{id}/close`:** o valor depois das remoções, a partir dos contadores que a transação fixou e gravou (`exam_count` − N): `false` quando o evento só tinha as presenças removidas, `true` quando ainda tem exames decididos.
+- **IAM e template:** nenhuma mudança; as rotas já leem o item inteiro do evento.
 
 **Perfil de requisitos do evento (#144, etapa 3b-1; decisão do responsável de 2026-11-12).** O evento escolhe o perfil de requisitos (`profile_id`) da ficha dos seus exames: a ficha, o percentual e a marcação usam só os itens da faixa-alvo nesse perfil (veja "A ficha usa o perfil do evento"). O padrão é o principal (`"main"`), e o perfil não muda depois que o evento tem exames. Evento gravado antes desta etapa (sem o atributo) é lido como do principal, em todas as rotas.
 
@@ -1119,7 +1129,7 @@ Dois envios ao mesmo tempo terminam coerentes: o que grava os metadados por últ
            "created_by": "…", "created_at": "…",
            "source_belt_id": "…", "source_belt_since": "2026-03-14", "source_stripes": 0},
   "event": {"id": "…", "name": "Exame março/2027", "exam_date": "2027-03-20", "status": "OPEN",
-            "profile_id": "main"},
+            "profile_id": "main", "has_exams": true},
   "student": {"id": "…", "full_name": "Ana", "birth_date": "2018-05-10"},
   "target_belt": {"id": "…", "name": "Cinza/Azul", "sort_order": 2},
   "items": [
@@ -1348,8 +1358,11 @@ Outros campos, do corpo ou de cada item, são ignorados. A lista vazia é aceita
 
 ```json
 {"event": {"id": "…", "name": "Exame março/2027", "exam_date": "2027-03-20", "status": "CLOSED",
- "profile_id": "main", "created_at": "…", "updated_at": "…"}, "removed_count": 2}
+ "profile_id": "main", "created_at": "…", "updated_at": "…", "has_exams": false},
+ "removed_count": 2}
 ```
+
+O `has_exams` do evento é o de depois das remoções (veja "Evento com exames (`has_exams`…)" em "Eventos").
 
 - **Quem:** qualquer examinador (grupo `admin`), como quem remove uma presença; o master e o sensei também. O responsável recebe 403.
 - **Efeito, para cada aluno da lista:** o da remoção de uma presença (veja "Remoção de presença (RN020)"): o exame e todas as suas marcações são apagados, sem histórico; saem do aluno o marcador e o evento dele (só se forem deste exame), e ele fica livre (RN005); o `exam_count` do aluno desce 1, nunca abaixo de zero; a remoção pendente é gravada e as marcações saem em segundo plano. No evento: `status` `CLOSED`, `updated_at`, `exam_count` − N (nunca abaixo de zero; com dado antigo que o contador não contou, fica em zero e o log registra um aviso) e `exam_removals` + N. O nome e o perfil não são regravados.

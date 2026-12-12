@@ -474,13 +474,18 @@ def test_rn016_close_removing_list_that_differs_is_409(
     assert refused.value.message == LIST_CHANGED
 
 
-def test_rn016_close_removing_closed_event_keeps_the_rest() -> None:
+@pytest.mark.parametrize("has_exams", [False, True])
+def test_rn016_close_removing_closed_event_keeps_the_rest(has_exams: bool) -> None:
     later = "2026-12-03T08:00:00+00:00"
 
-    closed = closed_event(replace(EVENT, profile_id="profile-1"), later)
+    closed = closed_event(replace(EVENT, profile_id="profile-1"), later, has_exams=has_exams)
 
     assert closed == replace(
-        EVENT, profile_id="profile-1", status=EventStatus.CLOSED, updated_at=later
+        EVENT,
+        profile_id="profile-1",
+        status=EventStatus.CLOSED,
+        updated_at=later,
+        has_exams=has_exams,
     )
 
 
@@ -503,7 +508,8 @@ def test_rn020_close_removing_frees_the_students_and_closes(
 
     assert response["statusCode"] == 200, response["body"]
     assert response_json(response) == {
-        "event": {**EVENT.to_dict(), "status": "CLOSED", "updated_at": NOW},
+        # Caio's decided exam is still there (#144, step 4d-1).
+        "event": {**EVENT.to_dict(), "status": "CLOSED", "updated_at": NOW, "has_exams": True},
         "removed_count": 2,
     }
     # The exams are gone; the decided one is untouched.
@@ -691,7 +697,8 @@ def test_rn016_close_removing_empty_list_closes_without_exams_in_progress(
 
     assert response["statusCode"] == 200, response["body"]
     assert response_json(response) == {
-        "event": {**EVENT.to_dict(), "status": "CLOSED", "updated_at": NOW},
+        # Ana's decided exam is still there (#144, step 4d-1).
+        "event": {**EVENT.to_dict(), "status": "CLOSED", "updated_at": NOW, "has_exams": True},
         "removed_count": 0,
     }
     assert _event_item()["status"] == "CLOSED"

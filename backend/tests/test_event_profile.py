@@ -582,7 +582,9 @@ def test_rn016_attendance_between_read_and_write_blocks_the_change(
     assert exam_repo.list_by_event(created["id"]), "the concurrent exam exists"
     _assert_refused(response, 409, PROFILE_LOCKED)
     after = event_repo.get_event(created["id"])
-    assert after == before  # neither the profile nor the name was written
+    # Neither the profile nor the name was written; only the attendance counts
+    # (has_exams, #144 step 4d-1).
+    assert after == replace(before, has_exams=True)
     assert _stored(created["id"])[EXAM_COUNT] == 1
 
 
@@ -963,4 +965,5 @@ def test_rn016_throttled_event_reread_after_refused_change_is_503(
 
     assert_service_busy(response, stub)
     stub.active = False
-    assert event_repo.get_event(created["id"]) == before
+    # Nothing of the edit was written; the attendance counts (has_exams, #144 step 4d-1).
+    assert event_repo.get_event(created["id"]) == replace(before, has_exams=True)

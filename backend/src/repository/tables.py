@@ -147,6 +147,30 @@ def replace_fields(item: dict[str, Any], key_names: tuple[str, ...] = ("id",)) -
 EXAM_COUNT = "exam_count"
 NO_EXAMS_CONDITION = f"attribute_not_exists({EXAM_COUNT}) OR {EXAM_COUNT} = :zero"
 
+
+def fails_no_exams_condition(exam_count: Any, *, present: bool) -> bool:
+    """Whether ``NO_EXAMS_CONDITION`` (with ``:zero`` = 0) fails on a stored ``exam_count``.
+
+    Its exact mirror, in Python: absent passes, present passes only when it
+    equals 0. The counter is always a Number (written only by ``ADD`` and by
+    ``SET`` of numbers), so ``!= 0`` is the comparison DynamoDB makes.
+
+    Args:
+        exam_count: The stored value (ignored when not ``present``).
+        present: Whether the item has the attribute.
+    """
+    return present and exam_count != 0
+
+
+def item_has_exams(item: dict[str, Any]) -> bool:
+    """Whether the stored ``item`` has exams for ``NO_EXAMS_CONDITION``: the write would fail.
+
+    The read-only ``has_exams`` of the event (#144, step 4d-1) is this value:
+    a change of profile is accepted by the condition exactly when it is False.
+    """
+    return fails_no_exams_condition(item.get(EXAM_COUNT), present=EXAM_COUNT in item)
+
+
 # How many attendances were removed from the event (RN020, #199): +1 by every
 # removal, never decreases. ``exam_count`` alone can come back to a value
 # already read (a removal and an attendance between the read and the write,

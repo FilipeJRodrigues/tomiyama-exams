@@ -82,6 +82,14 @@ rules are kept by the writes themselves, not by an earlier read (#144):
   between the read and the write. The attribute is dropped from the
   arguments, never written as None (``replace_fields`` would remove it).
   ``closing_update_item`` never writes the name.
+- **``has_exams`` is computed, never stored** (#144, step 4d-1). Every read
+  of an event (``_from_item``) fills it from the item's ``exam_count`` with
+  ``item_has_exams``, the exact mirror of ``NO_EXAMS_CONDITION``, the
+  condition of the change of profile: True exactly when that write would be
+  refused. No read is added and no read projects the item without
+  ``exam_count``. Every write takes the event's attributes from
+  ``_stored_fields``, which leaves ``has_exams`` out, so the item never holds
+  it (an attribute stored by hand is ignored by the read).
 """
 
 import logging
@@ -102,6 +110,7 @@ from domain.errors import (
     ServiceUnavailableError,
 )
 from domain.events import (
+    HAS_EXAMS,
     MSG_EVENT_HAS_EXAMS,
     MSG_EVENT_NOT_FOUND,
     MSG_EVENT_PROFILE_LOCKED,
@@ -119,7 +128,9 @@ from repository.tables import (
     NO_EXAMS_CONDITION,
     THROTTLING_ERRORS,
     batch_get,
+    fails_no_exams_condition,
     get_item_or_busy,
+    item_has_exams,
     paginate,
     raise_if_throttled,
     replace_fields,
@@ -157,7 +168,19 @@ def _from_item(item: dict[str, Any]) -> ExamEvent:
         updated_at=item["updated_at"],
         # Events stored before the profiles existed have no profile: the main one.
         profile_id=item.get(_PROFILE_ID) or MAIN_PROFILE_ID,
+        # The lock of the profile, as of this read (#144, step 4d-1); events
+        # without ``exam_count`` have no exams, for the condition too.
+        has_exams=item_has_exams(item),
     )
+
+
+def _stored_fields(event: ExamEvent) -> dict[str, Any]:
+    """The event's attributes as stored, key included: ``to_dict`` without ``has_exams``.
+
+    ``has_exams`` is computed from ``exam_count`` at every read and never
+    written (#144, step 4d-1); every write takes the event from here.
+    """
+    return {key: value for key, value in event.to_dict().items() if key != HAS_EXAMS}
 
 
 def get_event(event_id: str) -> ExamEvent | None:
@@ -229,7 +252,7 @@ def create_event(event: ExamEvent) -> None:
         put = {
             "Put": {
                 "TableName": table(EVENTS_TABLE_ENV).name,
-                "Item": event.to_dict(),
+                "Item": _stored_fields(event),
                 "ConditionExpression": "attribute_not_exists(id)",
             }
         }
@@ -237,7 +260,7 @@ def create_event(event: ExamEvent) -> None:
         return
     try:
         table(EVENTS_TABLE_ENV).put_item(
-            Item=event.to_dict(), ConditionExpression="attribute_not_exists(id)"
+            Item=_stored_fields(event), ConditionExpression="attribute_not_exists(id)"
         )
     except ClientError as exc:
         raise_if_throttled(exc, "PutItem on Events")
@@ -303,6 +326,31 @@ class ExamCounters:
 
     exam_count: int | None
     exam_removals: int | None
+
+    @property
+    def has_exams(self) -> bool:
+        """Whether the change of profile would be refused with this ``exam_count`` (#144, 4d-1).
+
+        The same mirror of ``NO_EXAMS_CONDITION`` as the ``has_exams`` of a read
+        event (``item_has_exams``), with None for the absent attribute.
+        """
+        return fails_no_exams_condition(self.exam_count, present=self.exam_count is not None)
+
+    def after_closing(self, removed: int) -> "ExamCounters":
+        """The counters as ``closing_update_item`` writes them, removing ``removed`` attendances.
+
+        With ``removed`` above zero, ``exam_count`` - ``removed`` (never below
+        zero) and ``exam_removals`` + ``removed``, as ``removed`` removals of an
+        attendance would (RN020); otherwise unchanged (not written). The
+        transaction is conditioned on the counters being ``self``, so after it
+        the stored counters are exactly these.
+        """
+        if removed <= 0:
+            return self
+        return ExamCounters(
+            exam_count=max(0, (self.exam_count or 0) - removed),
+            exam_removals=(self.exam_removals or 0) + removed,
+        )
 
 
 def get_exam_counters(event_id: str) -> ExamCounters:
@@ -370,7 +418,9 @@ def closing_update_item(
     having both counters as read (each absent when None), like the guard of
     the closing (``close_event``, #198): any attendance or removal after the
     read refuses the whole transaction. With the counters fixed by the
-    condition, the new values are computed here and written with ``SET``.
+    condition, the new values are computed by ``counters.after_closing``
+    (the same values the route answers ``has_exams`` from) and written with
+    ``SET``.
 
     Args:
         event: The event as read (open).
@@ -386,17 +436,17 @@ def closing_update_item(
     }
     sets = ["#status = :closed", "updated_at = :now"]
     if removed > 0:
-        count = counters.exam_count or 0
-        if count < removed:
+        if (counters.exam_count or 0) < removed:
             logger.warning(
                 "Event %s closed removing %d attendances with exam_count %s (not counted)",
                 event.id,
                 removed,
                 counters.exam_count,
             )
+        after = counters.after_closing(removed)
         sets += ["#count = :count_after", "#removals = :removals_after"]
-        values[":count_after"] = max(0, count - removed)
-        values[":removals_after"] = (counters.exam_removals or 0) + removed
+        values[":count_after"] = after.exam_count
+        values[":removals_after"] = after.exam_removals
     conditions = ["attribute_exists(id)", "#status = :open"]
     pinned = (("count", counters.exam_count), ("removals", counters.exam_removals))
     for placeholder, value in pinned:
@@ -535,7 +585,7 @@ def _event_fields(event: ExamEvent, *, with_profile: bool, keep_name: bool) -> d
     left_out = set() if with_profile else {_PROFILE_ID}
     if keep_name:
         left_out.add(_NAME)
-    return {key: value for key, value in event.to_dict().items() if key not in left_out}
+    return {key: value for key, value in _stored_fields(event).items() if key not in left_out}
 
 
 def _rewrite_arguments(event: ExamEvent, *, keep_name: bool) -> dict[str, Any]:
