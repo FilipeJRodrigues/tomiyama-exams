@@ -106,13 +106,15 @@ describe('QA #136: Encerrar / Reabrir, casos além da suíte', () => {
     expect(reopen).toHaveTextContent(`Reabrir o evento “${CLOSED_NAME}” (01/03/2026)?`);
     await user.click(within(reopen).getByRole('button', { name: 'Reabrir' }));
     await dialogGone();
-    expect(writes(requests)).toEqual([
+    // Only the status since #221; the URL says the PUT is B's.
+    expect(writes(requests)).toStrictEqual([
       {
         method: 'PUT',
         url: `${EVENTS_URL}/${MOCK_EVENT_IDS.closed}`,
-        body: { name: CLOSED_NAME, status: 'OPEN' },
+        body: { status: 'OPEN' },
       },
     ]);
+    expect(stored(MOCK_EVENT_IDS.closed)).toMatchObject({ name: CLOSED_NAME, status: 'OPEN' });
     expect(stored(MOCK_EVENT_IDS.open).status).toBe('OPEN');
     expect(screen.getByRole('button', { name: `Encerrar evento ${CLOSED_NAME}` })).toHaveFocus();
   });
@@ -130,9 +132,12 @@ describe('QA #136: Encerrar / Reabrir, casos além da suíte', () => {
     const reopen = await screen.findByRole('dialog', { name: 'Reabrir evento' });
     await user.click(within(reopen).getByRole('button', { name: 'Reabrir' }));
     await dialogGone();
-    expect(writes(requests).map((request) => request.body)).toEqual([
-      { name: OPEN_NAME, status: 'CLOSED' },
-      { name: CLOSED_NAME, status: 'OPEN' },
+    // Only the status since #221: the URL says which PUT is A's and which is B's.
+    expect(
+      writes(requests).map((request) => [request.method, request.url, request.body]),
+    ).toStrictEqual([
+      ['PUT', `${EVENTS_URL}/${MOCK_EVENT_IDS.open}`, { status: 'CLOSED' }],
+      ['PUT', `${EVENTS_URL}/${MOCK_EVENT_IDS.closed}`, { status: 'OPEN' }],
     ]);
     expect(tableRows().map((cells) => cells[2])).toEqual(['Encerrado', 'Aberto']);
   });
