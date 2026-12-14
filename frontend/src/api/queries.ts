@@ -37,7 +37,13 @@ import {
   withProfile,
   withProfileUpdate,
 } from './recentProfiles';
-import { compareEvents, overlayRecentEventWrites, recordEventWrite } from './recentEventWrites';
+import {
+  compareEvents,
+  eventHasExams,
+  overlayRecentEventWrites,
+  recordEventExamsChange,
+  recordEventWrite,
+} from './recentEventWrites';
 import {
   compareRequirements,
   overlayRecentWrites,
@@ -218,14 +224,18 @@ function eventPath(id: string): string {
   return `/events/${encodeURIComponent(id)}`;
 }
 
-/** `POST /events` (examiners, RN016). */
+/**
+ * `POST /events` (examiners, RN016). The input goes as it is: `profile_id` only when it has one
+ * (#144; absent, the API uses the main profile).
+ */
 export function createEvent(api: ApiClient, input: EventCreateInput): Promise<ExamEvent> {
   return api.post<ExamEvent>('/events', input);
 }
 
 /**
- * `PUT /events/{id}`: name and status; without `status` the API keeps the stored one (RN016),
- * and without `name` the stored name (#221).
+ * `PUT /events/{id}`: name, status and profile; without `status` the API keeps the stored one
+ * (RN016), without `name` the stored name (#221) and without `profile_id` the stored profile
+ * (#144). The input goes as it is, so a field it does not have is not sent.
  */
 export function updateEvent(
   api: ApiClient,
@@ -904,10 +914,42 @@ export function useExaminers(enabled = true) {
 }
 
 /**
+ * What the API just said of an event's exams (#144, step 4d-1): an attendance confirmed, or a
+ * change of profile refused because the event has exams (`true`); an attendance removed (`false`:
+ * the event may still have others, the read says). The recorded write of the event, if any, takes
+ * it (`recordEventExamsChange`), so its overlay never hides the `has_exams` of a newer read, and
+ * the cached events list gets it at once where that write covers it. The caller reloads the list.
+ */
+function noteEventExams(queryClient: QueryClient, eventId: string, hasExams: boolean): void {
+  recordEventExamsChange(queryClient, eventId, hasExams);
+  queryClient.setQueryData<ExamEvent[]>(
+    queryKeys.events,
+    (current) => current && overlayRecentEventWrites(queryClient, current),
+  );
+}
+
+/**
+ * An attendance confirmed (`true`) or removed (`false`) in the event (RN005, RN020): the API
+ * changed the event's exams, so `has_exams` in the cached events list may be old (#144, step
+ * 4d-1). It is noted (`noteEventExams`) and the list reloads; only the list, not what is cached
+ * under the event.
+ */
+function reloadEventsAfterAttendance(
+  queryClient: QueryClient,
+  eventId: string,
+  hasExams: boolean,
+): void {
+  noteEventExams(queryClient, eventId, hasExams);
+  // Exact: `['events']` is also the prefix of the event exams and the exam sheets.
+  void queryClient.invalidateQueries({ queryKey: queryKeys.events, exact: true });
+}
+
+/**
  * `POST /events/{id}/exams` (RN005). The new exam goes straight into the cached list, so
- * the row turns into "Abrir exame" at once. A refusal (closed event, student changed,
- * already confirmed by someone else) reloads the event, its exams and the students, so
- * the screen catches up with the API.
+ * the row turns into "Abrir exame" at once; the events list reloads too, since the event now has
+ * exams (`has_exams`, #144). A refusal (closed event, student changed, already confirmed by
+ * someone else) reloads the event, its exams and the students, so the screen catches up with
+ * the API.
  */
 export function useConfirmAttendance(eventId: string) {
   const api = useApi();
@@ -921,6 +963,7 @@ export function useConfirmAttendance(eventId: string) {
           : current,
       );
       void queryClient.invalidateQueries({ queryKey: queryKeys.eventExams(eventId) });
+      reloadEventsAfterAttendance(queryClient, eventId, true);
     },
     onError: (error) => {
       if (!(error instanceof ApiError) || ![400, 404, 409].includes(error.status)) return;
@@ -987,7 +1030,8 @@ function reloadAfterRemoval(
 /**
  * A refusal of the removal that says the situation changed (`isRemovalOutdated`): the event's
  * exams, the events and the students reload, so the screen catches up with the API; an exam that
- * no longer exists is forgotten too. Nothing for the other errors.
+ * no longer exists is forgotten too, and the event may have no exams left (`has_exams`, #144: the
+ * read says). Nothing for the other errors.
  */
 function catchUpAfterOutdatedRemoval(
   queryClient: QueryClient,
@@ -995,7 +1039,10 @@ function catchUpAfterOutdatedRemoval(
   variables: RemoveAttendanceVariables,
 ) {
   if (!isRemovalOutdated(error)) return;
-  if (isExamNotFound(error)) forgetRemovedExam(queryClient, variables);
+  if (isExamNotFound(error)) {
+    forgetRemovedExam(queryClient, variables);
+    noteEventExams(queryClient, variables.eventId, false);
+  }
   reloadAfterRemoval(queryClient, variables);
   // Exact: `['events']` is also the prefix of the event exams and the exam sheets.
   void queryClient.invalidateQueries({ queryKey: queryKeys.events, exact: true });
@@ -1020,10 +1067,11 @@ export function useRemovalOutdated(): (
  * `DELETE /events/{id}/exams/{student_id}` (RN020): removes an attendance confirmed by mistake.
  * The exam leaves the cached list of the event at once and its cached sheet is forgotten, so the
  * row goes back to how it was before the attendance; then the event's exams and the students
- * reload (the student is free again, also in the other events, and the history lost the exam). A
- * refusal that says the situation changed (`isRemovalOutdated`) reloads the event's exams, the
- * events and the students, so the screen catches up with the API; one of an exam that no longer
- * exists forgets it too.
+ * reload (the student is free again, also in the other events, and the history lost the exam),
+ * and the events list too (the event may have no exams left, `has_exams`, #144). A refusal that
+ * says the situation changed (`isRemovalOutdated`) reloads the event's exams, the events and the
+ * students, so the screen catches up with the API; one of an exam that no longer exists forgets
+ * it too.
  */
 export function useRemoveAttendance() {
   const api = useApi();
@@ -1034,6 +1082,7 @@ export function useRemoveAttendance() {
     onSuccess: (_nothing, variables) => {
       forgetRemovedExam(queryClient, variables);
       reloadAfterRemoval(queryClient, variables);
+      reloadEventsAfterAttendance(queryClient, variables.eventId, false);
     },
     onError: (error, variables) => {
       catchUpAfterOutdatedRemoval(queryClient, error, variables);
@@ -1968,20 +2017,79 @@ export function isEventNotFound(error: unknown): boolean {
 }
 
 /**
+ * The 409s of `POST /events` and `PUT /events/{id}` for a profile that is not ready (RN016, #144):
+ * still copying, or being deleted. A profile that does not exist is the 404
+ * `MSG_PROFILE_NOT_FOUND` (`isProfileNotFound`).
+ */
+export const MSG_EVENT_PROFILE_COPYING =
+  'O perfil ainda está sendo copiado. Aguarde o fim da cópia para usá-lo em um evento.';
+export const MSG_EVENT_PROFILE_DELETING =
+  'O perfil está sendo excluído e não pode ser usado em um evento.';
+/**
+ * The 409 of `PUT /events/{id}` that changes the profile of an event with exams (RN016, #144);
+ * nothing of the request is written, not even the name or the status.
+ */
+export const MSG_EVENT_PROFILE_LOCKED =
+  'O perfil de requisitos do evento não pode ser alterado depois que o evento tem exames';
+
+/**
+ * The API refused a change of the event's profile because the event has exams (409, RN016,
+ * #144): `has_exams` was old. Sending the same change again cannot work.
+ */
+export function isEventProfileLocked(error: unknown): boolean {
+  return (
+    error instanceof ApiError && error.status === 409 && error.message === MSG_EVENT_PROFILE_LOCKED
+  );
+}
+
+/**
+ * The API refused the profile an event chose (`POST` or `PUT /events/{id}`, #144): it no longer
+ * exists (404), it is still copying or it is being deleted (409). Choosing it again cannot work.
+ */
+export function isEventProfileUnusable(error: unknown): boolean {
+  if (isProfileNotFound(error)) return true;
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    (error.message === MSG_EVENT_PROFILE_COPYING || error.message === MSG_EVENT_PROFILE_DELETING)
+  );
+}
+
+/**
+ * A refusal of the profile an event chose (`isEventProfileUnusable`, #144): the profiles are not
+ * what the screen shows. One that no longer exists leaves the cached profiles (and they reload);
+ * on a 409 they reload, and the screen shows the profile's state. `profileId`: the one sent.
+ */
+function reloadProfilesOnEventRefusal(
+  queryClient: QueryClient,
+  error: unknown,
+  profileId: string,
+): void {
+  if (!isEventProfileUnusable(error)) return;
+  if (isProfileNotFound(error)) forgetRequirementProfile(queryClient, profileId);
+  else void queryClient.invalidateQueries({ queryKey: queryKeys.requirementProfiles, exact: true });
+}
+
+/**
  * A refusal of an edit or a deletion. 404 "Evento não encontrado": the event no longer exists
  * (another examiner deleted it), so it is recorded as gone and a late read does not bring it
- * back. A 409 (exams registered meanwhile): the list reloads.
+ * back. A 409 (exams registered meanwhile): the list reloads; when the 409 says the event has
+ * exams (a change of profile, #144), that is noted first (`noteEventExams`).
  */
 function reloadEventsOnConflict(queryClient: QueryClient, id: string, error: unknown): void {
   if (!(error instanceof ApiError) || ![404, 409].includes(error.status)) return;
   if (error.status === 404 && error.message === MSG_EVENT_NOT_FOUND) {
     applyConfirmedEventWrite(queryClient, id, null);
   } else {
+    if (isEventProfileLocked(error)) noteEventExams(queryClient, id, true);
     void queryClient.invalidateQueries({ queryKey: queryKeys.events, exact: true });
   }
 }
 
-/** `POST /events` (§ 6.5, RN016); without `status` the API uses `OPEN`. */
+/**
+ * `POST /events` (§ 6.5, RN016); without `status` the API uses `OPEN`, without `profile_id` the
+ * main profile. A refusal of the profile chosen reloads the profiles (#144).
+ */
 export function useCreateEvent() {
   const api = useApi();
   const queryClient = useQueryClient();
@@ -1989,6 +2097,9 @@ export function useCreateEvent() {
     mutationFn: (input: EventCreateInput) => createEvent(api, input),
     onSuccess: (saved) => {
       applyConfirmedEventWrite(queryClient, saved.id, saved);
+    },
+    onError: (error, input) => {
+      reloadProfilesOnEventRefusal(queryClient, error, profileIdOf(input));
     },
   });
 }
@@ -1999,9 +2110,11 @@ export interface UpdateEventVariables {
 }
 
 /**
- * `PUT /events/{id}` (§ 6.5, RN016): name and status; a closed event may be reopened. Without
- * `status` the API keeps the stored one (the edit form, when the status was not changed, #212);
- * without `name`, the stored name ("Encerrar" / "Reabrir", which send only the status, #221).
+ * `PUT /events/{id}` (§ 6.5, RN016): name, status and profile; a closed event may be reopened.
+ * Without `status` the API keeps the stored one (the edit form, when the status was not changed,
+ * #212); without `name`, the stored name ("Encerrar" / "Reabrir", which send only the status,
+ * #221); without `profile_id`, the stored profile (#144). A refusal of the profile chosen reloads
+ * the profiles; the 409 of a change of profile in an event with exams reloads the events.
  */
 export function useUpdateEvent() {
   const api = useApi();
@@ -2011,8 +2124,9 @@ export function useUpdateEvent() {
     onSuccess: (saved) => {
       applyConfirmedEventWrite(queryClient, saved.id, saved, { edited: true });
     },
-    onError: (error, { id }) => {
+    onError: (error, { id, input }) => {
       reloadEventsOnConflict(queryClient, id, error);
+      reloadProfilesOnEventRefusal(queryClient, error, profileIdOf(input));
     },
   });
 }
@@ -2107,7 +2221,7 @@ export function useDeleteEvent() {
   });
 }
 
-export { compareEvents };
+export { compareEvents, eventHasExams };
 
 /**
  * `POST /requirements` (§ 6.5, RN017), in the profile of `input.profile_id` (#144). A refusal

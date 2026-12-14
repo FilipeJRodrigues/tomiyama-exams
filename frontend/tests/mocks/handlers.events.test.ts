@@ -79,7 +79,12 @@ describe('simulated events API (RN016)', () => {
       status: 'OPEN',
     });
     expect(created.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/);
-    expect(stored(created.id)).toEqual(created);
+    // The event is stored as answered, with its profile (the main one by default), but never
+    // `has_exams`, which every answer computes (#144, step 4d-1): a new event has none.
+    const { has_exams: hasExams, ...fields } = created;
+    expect(hasExams).toBe(false);
+    expect(fields.profile_id).toBe('main');
+    expect(stored(created.id)).toEqual(fields);
     const closed = await createEvent(api, {
       name: 'Exame antigo',
       exam_date: '2025-01-10',

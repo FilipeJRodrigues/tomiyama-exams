@@ -103,7 +103,11 @@ export interface StudentFilters {
 export type EventStatus = 'OPEN' | 'CLOSED';
 export type ExamStatus = 'IN_PROGRESS' | 'APPROVED' | 'FAILED';
 
-/** `GET /events` item; `exam_date` is the reference date of the eligibility (RN015). */
+/**
+ * `GET /events` item, and the event of every answer that brings one (`GET`, `POST` and
+ * `PUT /events/{id}`, the `event` of `POST /events/{id}/close` and of the exam sheet);
+ * `exam_date` is the reference date of the eligibility (RN015).
+ */
 export interface ExamEvent {
   id: string;
   name: string;
@@ -111,18 +115,39 @@ export interface ExamEvent {
   status: EventStatus;
   created_at: IsoDateTime;
   updated_at: IsoDateTime;
+  /**
+   * The requirement profile of the event's exam sheets (§ 3.2.1, RN016, #144): their items, the
+   * percentage and the marking. The API always sends it; absent counts as the main one, as the API
+   * reads an event written before the profiles (`profileIdOf`).
+   */
+  profile_id?: string;
+  /**
+   * Read-only (RN016, § 6.5; #144, step 4d-1): whether the event has exams, exactly when the API
+   * would refuse a change of its profile (409). Only informs: it may be old (an attendance
+   * confirmed after the read), and the 409 still holds. Absent (an API from before step 4d-1)
+   * counts as `false` (`eventHasExams`). Never sent in a body (the API ignores it there).
+   */
+  has_exams?: boolean;
 }
 
-/** Body of `POST /events` (examiners, RN016); without `status` the API uses `OPEN`. */
+/**
+ * Body of `POST /events` (examiners, RN016); without `status` the API uses `OPEN`, without
+ * `profile_id` the main profile.
+ */
 export interface EventCreateInput {
   name: string;
   exam_date: IsoDate;
   status?: EventStatus;
+  /**
+   * The requirement profile of the exam sheets (#144); absent (or blank): the main one. It must
+   * exist (404) and be ready (409 while it copies or is being deleted).
+   */
+  profile_id?: string;
 }
 
 /**
- * Body of `PUT /events/{id}`: only `name` and `status` change (a closed event may be
- * reopened). `exam_date` never changes after the creation, so it is not sent. Both are
+ * Body of `PUT /events/{id}`: only `name`, `status` and `profile_id` change (a closed event may
+ * be reopened). `exam_date` never changes after the creation, so it is not sent. All are
  * optional: without `status` (or with `null`) the API keeps the stored one (RN016, #212), and
  * without `name` (or with `null`) it keeps the stored name and does not write it (#221). The edit
  * form sends the name, and the status only when the examiner changes it; "Encerrar" /
@@ -131,6 +156,13 @@ export interface EventCreateInput {
 export interface EventUpdateInput {
   name?: string;
   status?: EventStatus;
+  /**
+   * The requirement profile of the exam sheets (#144). Absent (or blank) keeps the stored one; the
+   * same one is accepted even with exams, unchecked. Another one must exist (404) and be ready
+   * (409), and the event must have no exams (409 "O perfil de requisitos do evento não pode ser
+   * alterado depois que o evento tem exames", and nothing of the request is written).
+   */
+  profile_id?: string;
 }
 
 /** A student's exam in an event, as stored (unique per event and student). */

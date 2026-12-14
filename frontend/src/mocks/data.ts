@@ -354,19 +354,20 @@ export const MOCK_EVENT_IDS = {
   closed: '5e1b7c2a-3d4f-4a6b-8c9d-0e1f2a3b4c02',
   /** "Exame de verão/2026", with "Perfil do Sensei" (`profileInUse`, #144). */
   profileInUse: '5e1b7c2a-3d4f-4a6b-8c9d-0e1f2a3b4c03',
+  /** "Exame infantil/2026", open, with "Perfil do Sensei" (`openProfileEvent`, #144). */
+  openProfile: '5e1b7c2a-3d4f-4a6b-8c9d-0e1f2a3b4c04',
 } as const;
 
 /**
- * An event as stored: `profile_id` is the requirement profile of its exam sheets (#144, the API
- * sends it on every event); absent, the main one, as an event saved before the profiles. Only the
- * deletion of a profile reads it here (an event that uses a profile keeps it, RN017).
+ * An event as stored: `profile_id` is the requirement profile of its exam sheets (#144); absent,
+ * the main one, as an event saved before the profiles (the answers send `main` then). Never
+ * `has_exams`: the API computes it from the event's exams on every read and never stores it
+ * (#144, step 4d-1), and so does the simulation (`eventView` in `handlers.ts`).
  */
-export interface MockEvent extends ExamEvent {
-  profile_id?: string;
-}
+export type MockEvent = Omit<ExamEvent, 'has_exams'>;
 
 /** One open and one closed event, most recent first (the order of `GET /events`). */
-export const initialMockEvents: readonly ExamEvent[] = [
+export const initialMockEvents: readonly MockEvent[] = [
   {
     id: MOCK_EVENT_IDS.open,
     name: 'Exame novembro/2026',
@@ -614,6 +615,23 @@ const profileInUseEvent: MockEvent = {
   profile_id: MOCK_PROFILE_IDS.ready,
 };
 
+/**
+ * An open event without exams whose sheets use "Perfil do Sensei" (`openProfile`, #144, step 4d):
+ * its profile may still change (`has_exams` false) until an attendance is confirmed in it; then
+ * the sheet of that exam has the items of "Perfil do Sensei" and the profile no longer changes
+ * (409). A week before the open event of the showcase, so that one is still the default of the
+ * exam day.
+ */
+const openProfileDemoEvent: MockEvent = {
+  id: MOCK_EVENT_IDS.openProfile,
+  name: 'Exame infantil/2026',
+  exam_date: '2026-11-14',
+  status: 'OPEN',
+  created_at: '2026-10-25T12:00:00+00:00',
+  updated_at: '2026-10-25T12:00:00+00:00',
+  profile_id: MOCK_PROFILE_IDS.ready,
+};
+
 /** The items of the other profiles: all of the ready one, the first ones of the copying one. */
 const initialProfileItems: readonly Requirement[] = [
   ...mockRequirements.map((item) => mockCopyOf(item, MOCK_PROFILE_IDS.ready)),
@@ -750,8 +768,9 @@ export interface MockDbOptions {
   /**
    * With `requirementProfiles`: a third event, closed and without exams, uses "Perfil do Sensei"
    * (`profileInUseEvent`, #144): "Excluir" on it gets the 409 of RN017 until the event is
-   * deleted. On in the browser simulated mode, where "Perfil de verão" (its copy stalled) is the
-   * one that may be deleted, which frees a place for "Novo perfil".
+   * deleted (and, with `openProfileEvent`, until that one also leaves the profile). On in the
+   * browser simulated mode, where "Perfil de verão" (its copy stalled) is the one that may be
+   * deleted, which frees a place for "Novo perfil".
    */
   profileInUse?: boolean;
   /**
@@ -759,6 +778,14 @@ export interface MockDbOptions {
    * #144); resumed, it goes on as any (a step on each read). On in the browser simulated mode.
    */
   stalledDeletion?: boolean;
+  /**
+   * With `requirementProfiles`: one more event, open and without exams, uses "Perfil do Sensei"
+   * (`openProfileDemoEvent`, #144, step 4d): the profile of an event shown as another than the main
+   * one and still changeable; an attendance confirmed in it (Ana's, say) gives an exam sheet with
+   * the profile's items and makes the profile fixed (409). On in the browser simulated mode; off in
+   * the tests, which count on the events they have.
+   */
+  openProfileEvent?: boolean;
 }
 
 /** Carla's exam in progress in the open event (`closingDemo`): no mark yet. */
@@ -787,6 +814,7 @@ export function createMockDb({
   stalledCopy = false,
   profileInUse = false,
   stalledDeletion = false,
+  openProfileEvent = false,
 }: MockDbOptions = {}): MockDb {
   const students = (
     includeShowcase ? [...initialMockStudents, ...showcaseMockStudents] : initialMockStudents
@@ -814,6 +842,7 @@ export function createMockDb({
     events: [
       ...initialMockEvents,
       ...(requirementProfiles && profileInUse ? [profileInUseEvent] : []),
+      ...(requirementProfiles && openProfileEvent ? [openProfileDemoEvent] : []),
     ].map((event) => ({ ...event })),
     exams: exams.map((item) => ({ ...item })),
     requirements: [...mockRequirements, ...(requirementProfiles ? initialProfileItems : [])].map(
