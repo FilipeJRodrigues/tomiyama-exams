@@ -9,6 +9,15 @@ by other writers (the image metadata, RN012) are never lost.
 Only the admin master changes the sensei: for anyone else the write carries a
 condition that the stored ``sensei_user_id`` equals the one sent, so a change
 made between any earlier read and this write is still caught.
+
+The record is checked (``ConditionCheck`` of the sensei) by the transactions
+of the decision (RN008, ``repository.exams``) and of the certificate
+signatures (``repository.signatures``). While one of them holds it, a write
+here gets ``TransactionConflictException``: every write of this module (the
+text fields and the image metadata) is then tried again, with the same
+condition, a few times (``write_retrying_held``, #200), and answers 409
+"Outra alteração está em andamento. Tente de novo." if the record stays
+held, with nothing written.
 """
 
 import logging
@@ -25,12 +34,15 @@ from repository.tables import (
     raise_if_throttled,
     replace_fields,
     table,
+    write_retrying_held,
 )
 
 logger = logging.getLogger(__name__)
 
 _CREATED_AT = "created_at"
 _SENSEI = "sensei_user_id"
+# What the writes of the settings record are called in the log.
+_HELD_SOURCE = f"UpdateItem on Settings ({SETTINGS_ID})"
 
 
 def _from_item(item: dict[str, Any]) -> AcademySettings:
@@ -107,7 +119,11 @@ def save_settings(settings: AcademySettings, *, keep_sensei: bool = False) -> Ac
         The stored settings.
 
     Raises:
-        ForbiddenError: If ``keep_sensei`` and the stored sensei differs.
+        ForbiddenError: If ``keep_sensei`` and the stored sensei differs (also
+            when the condition fails on a new attempt, after a transaction
+            held the record).
+        ChangeInProgressError: If a transaction kept holding the record after
+            every attempt (409); nothing is written.
         ServiceUnavailableError: If the table kept throttling.
     """
     fields = {key: value for key, value in settings.to_dict().items() if key != _CREATED_AT}
@@ -125,12 +141,15 @@ def save_settings(settings: AcademySettings, *, keep_sensei: bool = False) -> Ac
             update["ConditionExpression"] = "#sensei = :same_sensei"
             update["ExpressionAttributeValues"][":same_sensei"] = settings.sensei_user_id
     try:
-        response = table(SETTINGS_TABLE_ENV).update_item(**update, ReturnValues="ALL_NEW")
+        response = write_retrying_held(
+            lambda: table(SETTINGS_TABLE_ENV).update_item(**update, ReturnValues="ALL_NEW"),
+            _HELD_SOURCE,
+            log=logger,
+        )
     except ClientError as exc:
         if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
             # The condition only covers the sensei, so it is the difference.
             raise ForbiddenError(MSG_ONLY_MASTER_CHOOSES_SENSEI) from exc
-        _raise_busy(exc)
         raise
     return _from_item(response["Attributes"])
 
@@ -160,38 +179,48 @@ def get_image_meta(attribute: str) -> ImageMeta | None:
 def set_image_meta(attribute: str, meta: ImageMeta) -> None:
     """Write the metadata into ``attribute``, creating the record if needed.
 
+    Retried while a transaction holds the record (see the module docstring).
+
     Raises:
+        ChangeInProgressError: If a transaction kept holding the record after
+            every attempt (409); the metadata is not written.
         ServiceUnavailableError: If the table kept throttling.
     """
-    try:
-        table(SETTINGS_TABLE_ENV).update_item(
+    write_retrying_held(
+        lambda: table(SETTINGS_TABLE_ENV).update_item(
             Key={"id": SETTINGS_ID},
             UpdateExpression="SET #image = :meta",
             ExpressionAttributeNames={"#image": attribute},
             ExpressionAttributeValues={":meta": meta.to_dict()},
-        )
-    except ClientError as exc:
-        _raise_busy(exc)
-        raise
+        ),
+        _HELD_SOURCE,
+        log=logger,
+    )
 
 
 def remove_image_meta(attribute: str) -> None:
     """Remove ``attribute`` from the settings record (no-op if absent).
 
     The condition keeps a removal from creating an empty settings record.
+    Retried while a transaction holds the record (see the module docstring).
 
     Raises:
+        ChangeInProgressError: If a transaction kept holding the record after
+            every attempt (409); the metadata is kept.
         ServiceUnavailableError: If the table kept throttling.
     """
     try:
-        table(SETTINGS_TABLE_ENV).update_item(
-            Key={"id": SETTINGS_ID},
-            UpdateExpression="REMOVE #image",
-            ConditionExpression="attribute_exists(id)",
-            ExpressionAttributeNames={"#image": attribute},
+        write_retrying_held(
+            lambda: table(SETTINGS_TABLE_ENV).update_item(
+                Key={"id": SETTINGS_ID},
+                UpdateExpression="REMOVE #image",
+                ConditionExpression="attribute_exists(id)",
+                ExpressionAttributeNames={"#image": attribute},
+            ),
+            _HELD_SOURCE,
+            log=logger,
         )
     except ClientError as exc:
         if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
             return
-        _raise_busy(exc)
         raise

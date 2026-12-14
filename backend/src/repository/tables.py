@@ -11,7 +11,7 @@ from typing import Any
 import boto3
 from botocore.exceptions import ClientError
 
-from domain.errors import MSG_SERVICE_BUSY, ServiceUnavailableError
+from domain.errors import MSG_SERVICE_BUSY, ChangeInProgressError, ServiceUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -201,11 +201,22 @@ THROTTLING_ERRORS = frozenset(
     {"ProvisionedThroughputExceededException", "ThrottlingException", "RequestLimitExceeded"}
 )
 
-# Errors ``retry_throttled`` repeats: throttling plus ``TransactionConflictException``,
-# which a single-item write gets while a transaction (e.g. a marking, RN006)
-# holds the same item; it lasts as long as that transaction. Botocore does not
-# retry it. Kept apart from ``THROTTLING_ERRORS``, which maps to 503 in HTTP.
-RETRYABLE_WRITE_ERRORS = THROTTLING_ERRORS | {"TransactionConflictException"}
+# What a single-item write (``PutItem``, ``UpdateItem``, ``DeleteItem``) gets
+# while a transaction (an attendance, a marking, a decision...) holds the same
+# item; it lasts as long as that transaction, and botocore does not retry it.
+TRANSACTION_CONFLICT = "TransactionConflictException"
+
+# Errors ``retry_throttled`` repeats: throttling plus ``TRANSACTION_CONFLICT``.
+# Kept apart from ``THROTTLING_ERRORS``, which maps to 503 in HTTP.
+RETRYABLE_WRITE_ERRORS = THROTTLING_ERRORS | {TRANSACTION_CONFLICT}
+
+# Attempts of a single-item write of an API route that meets a transaction
+# holding the item (``write_retrying_held``): the first plus up to 3 more,
+# waiting 0.05-0.1 s, 0.1-0.2 s and 0.2-0.4 s (at most 0.7 s in all), well
+# inside the functions' 10 s timeout, which botocore's own retries of
+# throttling already take part of (#200, #202).
+HELD_WRITE_ATTEMPTS = 4
+HELD_WRITE_BACKOFF_SECONDS = 0.05
 
 
 def raise_if_throttled(exc: ClientError, source: str) -> None:
@@ -222,6 +233,51 @@ def raise_if_throttled(exc: ClientError, source: str) -> None:
     if code in THROTTLING_ERRORS:
         logger.warning("%s throttled after botocore retries: %s", source, code)
         raise ServiceUnavailableError(MSG_SERVICE_BUSY) from exc
+
+
+def write_retrying_held[T](
+    write: Callable[[], T], source: str, *, log: logging.Logger = logger
+) -> T:
+    """Run a single-item write of an API route, trying it again while a transaction holds the item.
+
+    ``write`` is the whole call, condition included, so every attempt is the
+    same write with the same condition. Only ``TRANSACTION_CONFLICT`` is
+    tried again, up to ``HELD_WRITE_ATTEMPTS`` times in all, after short
+    waits with jitter (``time.sleep``; about 0.7 s at most, summed). Unlike
+    ``retry_throttled`` (deploy-time and background writes, with a
+    deadline), throttling is not tried again here: it already outlasted
+    botocore's retries and answers 503 at once, as everywhere in the API.
+
+    Args:
+        write: The DynamoDB call, without arguments.
+        source: What is written, for the log (ids only, never personal data).
+        log: Where the conflicts are logged, one INFO line each (default:
+            this module's logger).
+
+    Returns:
+        What ``write`` returned.
+
+    Raises:
+        ChangeInProgressError: If the item was still held after every attempt
+            (409 "Outra alteração está em andamento. Tente de novo."); nothing
+            was written.
+        ServiceUnavailableError: If the write was throttled (503).
+        ClientError: Any other error, at once and unchanged;
+            ``ConditionalCheckFailedException`` included, so the caller tells
+            why its condition failed (also when it fails on a new attempt).
+    """
+    for attempt in range(1, HELD_WRITE_ATTEMPTS + 1):
+        try:
+            return write()
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != TRANSACTION_CONFLICT:
+                raise_if_throttled(exc, source)
+                raise
+            log.info("%s met a transaction; attempt %d", source, attempt)
+            if attempt == HELD_WRITE_ATTEMPTS:
+                raise ChangeInProgressError() from exc
+        time.sleep(HELD_WRITE_BACKOFF_SECONDS * 2 ** (attempt - 1) * (1 + random.random()))
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def get_item_or_busy(target: Any, key: dict[str, Any], **options: Any) -> dict[str, Any] | None:
@@ -348,7 +404,8 @@ def retry_throttled[T](
     first, inside each attempt, so callers should keep that much slack after
     the deadline. Any other error is raised at once. Only deploy-time writes
     (seeds, profile migration) and the background copy of a requirement
-    profile use it; the API routes answer 503 instead.
+    profile use it; the API routes answer 503 to throttling instead, and try
+    a transaction conflict again only a few times (``write_retrying_held``).
 
     Args:
         call: The DynamoDB call, without arguments.

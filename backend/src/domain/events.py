@@ -37,7 +37,7 @@ from enum import StrEnum
 from typing import Any
 
 from domain import validation
-from domain.errors import ConflictError, ValidationError
+from domain.errors import MSG_TRY_AGAIN, ConflictError, ValidationError
 from domain.requirement_profiles import (
     MAIN_PROFILE_ID,
     ProfileStatus,
@@ -60,7 +60,7 @@ MSG_EVENT_PROFILE_DELETING = "O perfil está sendo excluído e não pode ser usa
 MSG_EVENT_PROFILE_LOCKED = (
     "O perfil de requisitos do evento não pode ser alterado depois que o evento tem exames"
 )
-MSG_EVENT_TRY_AGAIN = "Outra alteração está em andamento. Tente de novo."
+MSG_EVENT_TRY_AGAIN = MSG_TRY_AGAIN
 MSG_EVENT_CLOSE_IN_PROGRESS = (
     "Não é possível encerrar o evento com exames em andamento."
     " Decida ou remova a presença de {students} primeiro."

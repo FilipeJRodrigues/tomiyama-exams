@@ -60,10 +60,17 @@ rules are kept by the writes themselves, not by an earlier read (#144):
   ``save_open_event``, ``close_event`` and ``save_closed_event``) retries the
   ``TransactionConflictException`` the same way (``_update_retrying_held``,
   with the same condition) and answers 409 "try again" if it persists,
-  never 500. The change of profile (``change_event_profile`` and
-  ``change_event_profile_and_status``) is not retried: it is only written to
-  an event without exams, and the route answers its 409 from the exams it
-  sees before the write.
+  never 500.
+- **No write of the event answers 500 to a transaction in progress** (#200).
+  An attendance or a marking may hold the item of an event without exams
+  too, so the change of profile to the main one (``change_event_profile``
+  and ``change_event_profile_and_status``, a single ``UpdateItem``) and the
+  delete (``delete_event``) retry it as above, with the same condition, and
+  answer 409 "try again" if it persists; when the condition fails on a new
+  attempt (the attendance that held the item), the usual refusal. The
+  change to a stored profile is a transaction: its ``TransactionConflict``
+  is retried by ``_write_with_profile``. All of them use the same attempts
+  and waits (``tables.write_retrying_held``, about 0.7 s at most).
 - **Closing removing the attendances in progress** (RN016, RN020, decision
   of 2026-12-02, #211). The event and its counters are read together
   (``get_event_with_counters``), and the event's write is one item
@@ -104,6 +111,7 @@ from botocore.exceptions import ClientError
 
 from domain.errors import (
     MSG_SERVICE_BUSY,
+    ChangeInProgressError,
     ConflictError,
     DomainError,
     NotFoundError,
@@ -125,6 +133,8 @@ from repository.tables import (
     EVENTS_TABLE_ENV,
     EXAM_COUNT,
     EXAM_REMOVALS,
+    HELD_WRITE_ATTEMPTS,
+    HELD_WRITE_BACKOFF_SECONDS,
     NO_EXAMS_CONDITION,
     THROTTLING_ERRORS,
     batch_get,
@@ -135,6 +145,7 @@ from repository.tables import (
     raise_if_throttled,
     replace_fields,
     table,
+    write_retrying_held,
 )
 
 logger = logging.getLogger(__name__)
@@ -142,8 +153,10 @@ logger = logging.getLogger(__name__)
 _PROFILE_ID = "profile_id"
 _NAME = "name"
 
-_MAX_ATTEMPTS = 4
-_BACKOFF_SECONDS = 0.05
+# The transaction of an event with a stored profile is tried with the same
+# budget as a single write held by a transaction (``write_retrying_held``).
+_MAX_ATTEMPTS = HELD_WRITE_ATTEMPTS
+_BACKOFF_SECONDS = HELD_WRITE_BACKOFF_SECONDS
 
 # Order of the items in the transaction of an event that uses a stored
 # profile (CancellationReasons follow it).
@@ -152,8 +165,6 @@ _WRITE_EVENT, _CHECK_PROFILE = range(2)
 _CANCELLED = "TransactionCanceledException"
 _CONDITION_FAILED = "ConditionalCheckFailed"
 _CONFLICT = "TransactionConflict"
-# What a single-item write gets while a transaction holds the item.
-_TRANSACTION_CONFLICT = "TransactionConflictException"
 # Cancellation reasons of an item throttled inside the transaction.
 _THROTTLED_REASONS = frozenset({"ThrottlingError", "ProvisionedThroughputExceeded"})
 
@@ -300,17 +311,13 @@ def save_event(event: ExamEvent, *, keep_name: bool = False) -> None:
             every attempt ("Outra alteração está em andamento. Tente de novo.").
         ServiceUnavailableError: If the write kept throttling (503).
     """
-    refused = _update_retrying_held(
+    if not _update_retrying_held(
         event.id,
         _rewrite_arguments(event, keep_name=keep_name),
         "attribute_exists(id)",
         "Event edit",
-    )
-    if refused is None:
-        return
-    if refused.response["Error"]["Code"] == "ConditionalCheckFailedException":
-        raise NotFoundError(MSG_EVENT_NOT_FOUND) from refused
-    raise ConflictError(MSG_EVENT_TRY_AGAIN) from refused
+    ):
+        raise NotFoundError(MSG_EVENT_NOT_FOUND)
 
 
 @dataclass(frozen=True)
@@ -599,7 +606,7 @@ def _rewrite_arguments(event: ExamEvent, *, keep_name: bool) -> dict[str, Any]:
 
 def _update_retrying_held(
     event_id: str, arguments: dict[str, Any], condition: str, label: str
-) -> ClientError | None:
+) -> bool:
     """Run a conditional ``UpdateItem`` on the event, retrying while a transaction holds it.
 
     ``TransactionConflictException`` means a transaction holds the event item
@@ -609,7 +616,8 @@ def _update_retrying_held(
     Botocore does not retry it, and it lasts as long as that transaction, so
     the write is tried again, with the same condition, up to
     ``_MAX_ATTEMPTS`` times in all, after short waits with jitter (about
-    0.7 s at most, summed).
+    0.7 s at most, summed; ``tables.write_retrying_held``). Each conflict is
+    logged here, at INFO, with the event's id only.
 
     Args:
         event_id: The event's id (``arguments`` already holds its ``Key``), for the log.
@@ -619,34 +627,26 @@ def _update_retrying_held(
         label: Name of the write, for the log.
 
     Returns:
-        None if written; otherwise the last refusal: a
-        ``ConditionalCheckFailedException`` (the condition failed, not
-        retried) or a ``TransactionConflictException`` (still held after
-        every attempt).
+        True if written; False if the condition failed (on any attempt; a
+        failed condition is not retried).
 
     Raises:
+        ChangeInProgressError: If the item was still held after every attempt
+            (409 "Outra alteração está em andamento. Tente de novo.").
         ServiceUnavailableError: If the write kept throttling (503).
         ClientError: Any other DynamoDB error, unchanged.
     """
-    refused: ClientError | None = None
-    for attempt in range(_MAX_ATTEMPTS):
-        try:
-            table(EVENTS_TABLE_ENV).update_item(**arguments, ConditionExpression=condition)
-            return None
-        except ClientError as exc:
-            code = exc.response["Error"]["Code"]
-            refused = exc
-            if code == "ConditionalCheckFailedException":
-                return exc
-            if code != _TRANSACTION_CONFLICT:
-                raise_if_throttled(exc, "UpdateItem on Events")
-                raise
-            logger.info(
-                "%s met a transaction on event %s; attempt %d", label, event_id, attempt + 1
-            )
-            if attempt + 1 < _MAX_ATTEMPTS:
-                time.sleep(_BACKOFF_SECONDS * 2**attempt * (1 + random.random()))
-    return refused
+    try:
+        write_retrying_held(
+            lambda: table(EVENTS_TABLE_ENV).update_item(**arguments, ConditionExpression=condition),
+            f"{label} on event {event_id}",
+            log=logger,
+        )
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True
 
 
 def _guarded_rewrite(event_id: str, arguments: dict[str, Any], condition: str, label: str) -> bool:
@@ -673,15 +673,19 @@ def _guarded_rewrite(event_id: str, arguments: dict[str, Any], condition: str, l
         ServiceUnavailableError: If the write or the re-read kept throttling (503).
         ClientError: Any other DynamoDB error, unchanged.
     """
-    refused = _update_retrying_held(
-        event_id, arguments, f"attribute_exists(id) AND {condition}", label
-    )
-    if refused is None:
+    try:
+        written = _update_retrying_held(
+            event_id, arguments, f"attribute_exists(id) AND {condition}", label
+        )
+    except ChangeInProgressError:
+        # Still held after every attempt: not written, like a failed condition.
+        written = False
+    if written:
         return True
     # Strongly consistent: it sees the deletion that made the condition fail.
     if get_item_or_busy(table(EVENTS_TABLE_ENV), {"id": event_id}, ConsistentRead=True):
         return False
-    raise NotFoundError(MSG_EVENT_NOT_FOUND) from refused
+    raise NotFoundError(MSG_EVENT_NOT_FOUND)
 
 
 def change_event_profile(event: ExamEvent, *, keep_name: bool = False) -> None:
@@ -709,8 +713,9 @@ def change_event_profile(event: ExamEvent, *, keep_name: bool = False) -> None:
             does not exist (any more).
         ConflictError: If the event has exams, the new profile is not ready,
             the status changed meanwhile ("Outra alteração está em
-            andamento. Tente de novo."), or the transaction kept conflicting
-            after every retry.
+            andamento. Tente de novo."), or the write (the ``UpdateItem`` of
+            the main profile or the transaction of a stored one) kept meeting
+            another transaction after every retry (the same message).
         ServiceUnavailableError: If the write or a re-read kept throttling (503).
     """
     _change_profile(event, keep_status=True, keep_name=keep_name)
@@ -733,7 +738,10 @@ def change_event_profile_and_status(event: ExamEvent, *, keep_name: bool = False
         NotFoundError: If the event was deleted meanwhile, or the new profile
             does not exist (any more).
         ConflictError: If the event has exams, the new profile is not ready,
-            or the transaction kept conflicting after every retry.
+            or the write (the ``UpdateItem`` of the main profile or the
+            transaction of a stored one) kept meeting another transaction
+            after every retry ("Outra alteração está em andamento. Tente de
+            novo.").
         ServiceUnavailableError: If the write or a re-read kept throttling (503).
     """
     _change_profile(event, keep_status=False, keep_name=keep_name)
@@ -742,9 +750,14 @@ def change_event_profile_and_status(event: ExamEvent, *, keep_name: bool = False
 def _change_profile(event: ExamEvent, *, keep_status: bool, keep_name: bool) -> None:
     """The conditional write of a change of profile (see ``change_event_profile``).
 
-    The same arguments go to the ``UpdateItem`` (new profile: the main one)
-    and to the ``Update`` of the transaction (a stored profile), so
-    ``keep_name`` leaves ``name`` out of both.
+    The same arguments and condition go to the ``UpdateItem`` (new profile:
+    the main one) and to the ``Update`` of the transaction (a stored
+    profile), so ``keep_name`` leaves ``name`` out of both. The
+    ``UpdateItem`` is retried while a transaction holds the event item
+    (``_update_retrying_held``, #200): an attendance or a marking may hold an
+    event without exams too. If the item stays held, 409 "try again" and
+    nothing written; if the condition fails, on any attempt, the refusal
+    comes from ``_refused_change``.
     """
     arguments = replace_fields(_event_fields(event, with_profile=True, keep_name=keep_name))
     conditions = ["attribute_exists(id)", f"({NO_EXAMS_CONDITION})"]
@@ -753,18 +766,19 @@ def _change_profile(event: ExamEvent, *, keep_status: bool, keep_name: bool) -> 
         conditions.append("#status = :kept")
         arguments["ExpressionAttributeNames"]["#status"] = "status"
         arguments["ExpressionAttributeValues"][":kept"] = event.status.value
-    arguments["ConditionExpression"] = " AND ".join(conditions)
+    condition = " AND ".join(conditions)
     if event.profile_id != MAIN_PROFILE_ID:
-        update = {"Update": {"TableName": table(EVENTS_TABLE_ENV).name, **arguments}}
+        update = {
+            "Update": {
+                "TableName": table(EVENTS_TABLE_ENV).name,
+                **arguments,
+                "ConditionExpression": condition,
+            }
+        }
         _write_with_profile(event, update, "Event profile change")
         return
-    try:
-        table(EVENTS_TABLE_ENV).update_item(**arguments)
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
-            raise_if_throttled(exc, "UpdateItem on Events")
-            raise
-        raise _refused_change(event.id) from exc
+    if not _update_retrying_held(event.id, arguments, condition, "Event profile change"):
+        raise _refused_change(event.id)
 
 
 def _refused_change(event_id: str) -> DomainError:
@@ -888,19 +902,28 @@ def delete_event(event_id: str) -> None:
 
     The condition reads the ``exam_count`` kept by the attendance transaction,
     so an attendance confirmed after any earlier check still blocks the delete.
+    The delete is retried, with the same condition, while a transaction holds
+    the event item (``write_retrying_held``, #200): an attendance whose
+    transaction held it is then seen by the condition.
 
     Raises:
-        ConflictError: If the event has exams.
+        ConflictError: If the event has exams ("Evento possui exames
+            registrados"), or a transaction kept holding the event item after
+            every attempt (``ChangeInProgressError``, "Outra alteração está em
+            andamento. Tente de novo."); nothing is deleted.
         ServiceUnavailableError: If the delete kept throttling (503).
     """
     try:
-        table(EVENTS_TABLE_ENV).delete_item(
-            Key={"id": event_id},
-            ConditionExpression=NO_EXAMS_CONDITION,
-            ExpressionAttributeValues={":zero": 0},
+        write_retrying_held(
+            lambda: table(EVENTS_TABLE_ENV).delete_item(
+                Key={"id": event_id},
+                ConditionExpression=NO_EXAMS_CONDITION,
+                ExpressionAttributeValues={":zero": 0},
+            ),
+            f"Event delete on event {event_id}",
+            log=logger,
         )
     except ClientError as exc:
         if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
-            raise_if_throttled(exc, "DeleteItem on Events")
             raise
         raise ConflictError(MSG_EVENT_HAS_EXAMS) from exc
