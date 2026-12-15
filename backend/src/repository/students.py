@@ -15,6 +15,7 @@ The lists come in two forms: the students only (``list_all``,
 (``list_with_markers``, for ``GET /students``, #198).
 """
 
+import logging
 from collections.abc import Iterable
 from datetime import date
 from typing import Any
@@ -44,7 +45,10 @@ from repository.tables import (
     raise_if_throttled,
     replace_fields,
     table,
+    write_retrying_held,
 )
+
+logger = logging.getLogger(__name__)
 
 BY_OWNER_INDEX = "by_owner"
 
@@ -198,6 +202,11 @@ def save_student(
 ) -> Student:
     """Rewrite an existing student's attributes, keeping ``exam_count`` and the marker.
 
+    A transaction holding the student item (an attendance, a decision, a
+    removal of an attendance) makes the write be retried, with the same
+    condition (``write_retrying_held``, #200); a condition that fails on a
+    new attempt is told apart by the same re-read as on the first one.
+
     Args:
         student: Student with the new values.
         require_no_exams: Write only while the student has no exam. Used when a
@@ -225,7 +234,9 @@ def save_student(
             (wins over the exam in progress, as in ``domain.students``).
         ConflictError: If ``require_no_exam_in_progress`` and the student has
             an exam in progress, or if the stored graduation is no longer
-            ``expected_graduation``'s.
+            ``expected_graduation``'s, or a transaction kept holding the
+            student item after every attempt (``ChangeInProgressError``,
+            "Outra alteração está em andamento. Tente de novo."; nothing written).
         ServiceUnavailableError: If the write, or the re-read after a failed
             condition, kept throttling (503).
     """
@@ -252,12 +263,15 @@ def save_student(
             condition += f" AND #g{index} = :g{index}"
     students_table = table(STUDENTS_TABLE_ENV)
     try:
-        response = students_table.update_item(
-            **arguments, ConditionExpression=condition, ReturnValues="ALL_NEW"
+        response = write_retrying_held(
+            lambda: students_table.update_item(
+                **arguments, ConditionExpression=condition, ReturnValues="ALL_NEW"
+            ),
+            f"Student edit on student {student.id}",
+            log=logger,
         )
     except ClientError as exc:
         if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
-            raise_if_throttled(exc, "UpdateItem on Students")
             raise
         # Strongly consistent: the error must reflect the write that made the condition fail.
         item = get_item_or_busy(students_table, {"id": student.id}, ConsistentRead=True)
@@ -284,19 +298,27 @@ def delete_student(student_id: str) -> None:
 
     The condition reads the ``exam_count`` kept by the attendance transaction,
     so an attendance confirmed after any earlier check still blocks the delete.
+    The delete is retried, with the same condition, while a transaction holds
+    the student item (``write_retrying_held``, #200).
 
     Raises:
-        ConflictError: If the student has exams.
+        ConflictError: If the student has exams ("Aluno possui exames
+            registrados"), or a transaction kept holding the student item
+            after every attempt (``ChangeInProgressError``, "Outra alteração
+            está em andamento. Tente de novo."); nothing is deleted.
         ServiceUnavailableError: If the delete kept throttling (503).
     """
     try:
-        table(STUDENTS_TABLE_ENV).delete_item(
-            Key={"id": student_id},
-            ConditionExpression=NO_EXAMS_CONDITION,
-            ExpressionAttributeValues={":zero": 0},
+        write_retrying_held(
+            lambda: table(STUDENTS_TABLE_ENV).delete_item(
+                Key={"id": student_id},
+                ConditionExpression=NO_EXAMS_CONDITION,
+                ExpressionAttributeValues={":zero": 0},
+            ),
+            f"Student delete on student {student_id}",
+            log=logger,
         )
     except ClientError as exc:
         if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
-            raise_if_throttled(exc, "DeleteItem on Students")
             raise
         raise ConflictError(MSG_STUDENT_HAS_EXAMS) from exc

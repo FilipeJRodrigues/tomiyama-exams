@@ -72,6 +72,7 @@ from repository.tables import (
     replace_fields,
     retry_throttled,
     table,
+    write_retrying_held,
 )
 
 logger = logging.getLogger(__name__)
@@ -325,9 +326,18 @@ def save_requirement(requirement: Requirement) -> None:
     in the write's own condition, so resending the same belt and kind passes,
     and a first answer committed after the handler's read still blocks a move.
 
+    A marking's transaction holding the item (``ADD answer_count`` or the
+    ``ConditionCheck`` of a replaced mark, RN006) makes the write be retried,
+    with the same condition (``write_retrying_held``, #200); the
+    ``answer_count`` the marking wrote is kept, and a condition that fails
+    on a new attempt answers as on the first one.
+
     Raises:
         NotFoundError: If the item was deleted meanwhile.
-        ConflictError: If the item has answers and the belt or kind changes.
+        ConflictError: If the item has answers and the belt or kind changes,
+            or a transaction kept holding the item after every attempt
+            (``ChangeInProgressError``, "Outra alteração está em andamento.
+            Tente de novo."; nothing written).
         ServiceUnavailableError: If the write, or the re-read after a failed
             condition, kept throttling (503).
     """
@@ -347,10 +357,15 @@ def save_requirement(requirement: Requirement) -> None:
         " OR (#belt = :same_belt AND #kind = :same_kind))"
     )
     try:
-        table(REQUIREMENTS_TABLE_ENV).update_item(**arguments, ConditionExpression=condition)
+        write_retrying_held(
+            lambda: table(REQUIREMENTS_TABLE_ENV).update_item(
+                **arguments, ConditionExpression=condition
+            ),
+            f"Requirement edit on requirement {requirement.id}",
+            log=logger,
+        )
     except ClientError as exc:
         if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
-            raise_if_throttled(exc, "UpdateItem on Requirements")
             raise
         if get_requirement(requirement.id) is None:
             raise NotFoundError(MSG_REQUIREMENT_NOT_FOUND) from exc
@@ -362,21 +377,29 @@ def delete_requirement(requirement_id: str) -> None:
 
     The condition reads the ``answer_count`` kept by the answer transactions,
     so a first answer written after any earlier check still blocks the delete,
-    and a marking that runs after the delete fails on its own condition.
+    and a marking that runs after the delete fails on its own condition. The
+    delete is retried, with the same condition, while a marking's transaction
+    holds the item (``write_retrying_held``, #200).
 
     Raises:
-        ConflictError: If the item has answers.
+        ConflictError: If the item has answers ("Requisito possui respostas
+            registradas"), or a transaction kept holding the item after every
+            attempt (``ChangeInProgressError``, "Outra alteração está em
+            andamento. Tente de novo."); nothing is deleted.
         ServiceUnavailableError: If the delete kept throttling (503).
     """
     try:
-        table(REQUIREMENTS_TABLE_ENV).delete_item(
-            Key={"id": requirement_id},
-            ConditionExpression=NO_ANSWERS_CONDITION,
-            ExpressionAttributeValues={":zero": 0},
+        write_retrying_held(
+            lambda: table(REQUIREMENTS_TABLE_ENV).delete_item(
+                Key={"id": requirement_id},
+                ConditionExpression=NO_ANSWERS_CONDITION,
+                ExpressionAttributeValues={":zero": 0},
+            ),
+            f"Requirement delete on requirement {requirement_id}",
+            log=logger,
         )
     except ClientError as exc:
         if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
-            raise_if_throttled(exc, "DeleteItem on Requirements")
             raise
         raise ConflictError(MSG_REQUIREMENT_HAS_ANSWERS) from exc
 

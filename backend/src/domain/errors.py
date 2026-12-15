@@ -2,6 +2,10 @@
 
 # 503 message shared by every AWS service that may throttle (DynamoDB, Cognito).
 MSG_SERVICE_BUSY = "Sistema ocupado no momento. Tente de novo em instantes."
+# 409 message when another change in progress kept the same record busy, or
+# changed it in a way the request cannot simply overwrite: the same request
+# may pass when it is repeated (#200; the events use it since #198).
+MSG_TRY_AGAIN = "Outra alteração está em andamento. Tente de novo."
 
 
 class DomainError(Exception):
@@ -47,6 +51,16 @@ class ConflictError(DomainError):
     """Uniqueness or state conflict (409)."""
 
     status_code = 409
+
+
+class ChangeInProgressError(ConflictError):
+    """Another change in progress kept the record busy after every attempt (409, #200).
+
+    Nothing of the request was written, and it may pass when it is repeated.
+    """
+
+    def __init__(self, message: str = MSG_TRY_AGAIN) -> None:
+        super().__init__(message)
 
 
 class PayloadTooLargeError(DomainError):

@@ -734,6 +734,77 @@ def throttle_dynamodb(
     return stub
 
 
+def transaction_conflict(operation_name: str, api_params: dict[str, Any]) -> ClientError:
+    """What DynamoDB answers to a write on an item held by a transaction in progress.
+
+    A single-item write (``PutItem``, ``UpdateItem``, ``DeleteItem``) gets
+    ``TransactionConflictException``, which botocore does not retry; a
+    ``TransactWriteItems`` is cancelled with ``TransactionConflict`` on its items.
+    """
+    if operation_name == "TransactWriteItems":
+        items = api_params.get("TransactItems") or []
+        return ClientError(
+            {
+                "Error": {"Code": "TransactionCanceledException", "Message": "conflict"},
+                "CancellationReasons": [{"Code": "TransactionConflict"} for _ in items],
+            },
+            operation_name,
+        )
+    return ClientError(
+        {"Error": {"Code": "TransactionConflictException", "Message": "conflict"}},
+        operation_name,
+    )
+
+
+def hold_dynamodb(
+    monkeypatch: pytest.MonkeyPatch,
+    table_env: str,
+    *,
+    times: int | None,
+    before: Callable[[], None] | None = None,
+    operations: str | Iterable[str] = DYNAMODB_WRITES,
+    max_calls: int = 10,
+) -> DynamoStub:
+    """Answer the writes on the table as DynamoDB does while a transaction holds the item (#200).
+
+    The moto does not simulate the conflict. The first ``times`` writes of
+    ``operations`` on the table get ``transaction_conflict`` (None: every
+    write, a transaction that outlasts the retries); after them, the table
+    answers for real, as when the transaction ended. ``before`` runs once,
+    right before the first conflict, with the stub switched off: it is the
+    transaction that held the item (e.g. an attendance through its route),
+    and its own calls go to moto unchanged.
+
+    Args:
+        monkeypatch: The test's ``monkeypatch``.
+        table_env: Environment variable with the table name (``*_TABLE_ENV``).
+        times: How many writes get the conflict; None for all of them.
+        before: What commits while the first write is held (optional).
+        operations: DynamoDB operation names held (default: every write).
+        max_calls: Conflicts answered before ``CallLimitExceededError`` (a
+            retry loop without a limit; the route then answers 500).
+
+    Returns:
+        The stub, with every held call's parameters in ``calls``.
+    """
+    stub = DynamoStub(max_calls=max_calls)
+
+    def held(api_params: dict[str, Any]) -> bool:
+        return times is None or len(stub.calls) < times
+
+    def respond(operation_name: str, api_params: dict[str, Any]) -> Any:
+        if before is not None and len(stub.calls) == 1:
+            stub.active = False
+            try:
+                before()
+            finally:
+                stub.active = True
+        raise transaction_conflict(operation_name, api_params)
+
+    _stub_dynamodb(monkeypatch, operations, table_env, stub, respond, held)
+    return stub
+
+
 def leave_batch_unprocessed(
     monkeypatch: pytest.MonkeyPatch, table_env: str, *, times: int | None, max_calls: int = 10
 ) -> DynamoStub:

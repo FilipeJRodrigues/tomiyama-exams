@@ -1,5 +1,6 @@
-"""QA (#144 retest): conflict retry stays out of HTTP; skipped migration items stay usable."""
+"""QA (#144 retest): the routes' retries stay short (#200); skipped migration items stay usable."""
 
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -68,24 +69,49 @@ def _body(**changes: Any) -> dict[str, Any]:
     return data
 
 
-@pytest.mark.parametrize(
-    ("code", "status"),
-    [("TransactionConflictException", 500), ("ProvisionedThroughputExceededException", 503)],
-)
-def test_rn017_route_write_is_not_retried_on_conflict_and_throttling_is_still_503(
-    seeded: list, monkeypatch: pytest.MonkeyPatch, code: str, status: int
+def test_rn017_route_write_throttling_is_still_503_without_a_retry(
+    seeded: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put_legacy()
     stub = throttle_dynamodb(
-        monkeypatch, ["UpdateItem", "PutItem"], REQUIREMENTS_TABLE_ENV, code=code
+        monkeypatch,
+        ["UpdateItem", "PutItem"],
+        REQUIREMENTS_TABLE_ENV,
+        code="ProvisionedThroughputExceededException",
     )
 
     response = handlers.update_requirement(
         api_event(MASTER, path={"id": LEGACY}, body=_body()), None
     )
 
-    assert response["statusCode"] == status, response.get("body")
+    assert response["statusCode"] == 503, response.get("body")
     assert len(stub.calls) == 1  # no retry loop in the route
+    assert "profile_id" not in _raw()
+
+
+def test_rn017_route_write_held_by_a_transaction_is_retried_then_409(
+    seeded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#200/#153: the conflict is tried again a few times, then 409 (it was a 500 before)."""
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    _put_legacy()
+    stub = throttle_dynamodb(
+        monkeypatch,
+        ["UpdateItem", "PutItem"],
+        REQUIREMENTS_TABLE_ENV,
+        code="TransactionConflictException",
+    )
+
+    response = handlers.update_requirement(
+        api_event(MASTER, path={"id": LEGACY}, body=_body()), None
+    )
+
+    assert response["statusCode"] == 409, response.get("body")
+    assert response_json(response) == {
+        "message": "Outra alteração está em andamento. Tente de novo."
+    }
+    assert len(stub.calls) > 1  # the same write tried again, not raised at the first conflict
+    assert len(stub.calls) == tables.HELD_WRITE_ATTEMPTS  # a short, fixed budget
     assert "profile_id" not in _raw()
 
 
