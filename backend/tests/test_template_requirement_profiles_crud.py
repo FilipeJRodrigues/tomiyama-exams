@@ -15,6 +15,7 @@ import pytest
 from cfnlint.decode import decode
 
 from handlers import requirement_profile_copy as copy_worker
+from repository import client_retries
 from repository.requirement_profiles import COPY_FUNCTION_ENV, REQUIREMENT_PROFILES_ID
 from repository.requirements import PROFILE_BELT_MIGRATION_MARKER_ID
 
@@ -172,7 +173,8 @@ def test_rn017_copy_function_runs_in_the_background(template: dict[str, Any]) ->
     assert properties["Environment"]["Variables"] == {
         copy_worker.ITEMS_PER_SECOND_ENV: {
             "Fn::FindInMap": ["EnvConfig", {"Ref": "Environment"}, "CopyItemsPerSecond"]
-        }
+        },
+        client_retries.CLIENT_RETRIES_ENV: client_retries.LEGACY_RETRIES,
     }
 
 

@@ -12,6 +12,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from domain.errors import MSG_SERVICE_BUSY, ChangeInProgressError, ServiceUnavailableError
+from repository.client_retries import retry_config
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +27,12 @@ ANSWERS_TABLE_ENV = "ANSWERS_TABLE"
 
 @lru_cache(maxsize=1)
 def _resource() -> Any:
-    """Return a cached DynamoDB resource, reused across warm Lambda invocations."""
-    return boto3.resource("dynamodb")
+    """Return a cached DynamoDB resource, reused across warm Lambda invocations.
+
+    Its client makes at most 3 attempts per call, about 3 s of backoff in the
+    worst case, except in the long functions (``repository.client_retries``, #202).
+    """
+    return boto3.resource("dynamodb", config=retry_config())
 
 
 def reset_cache() -> None:
@@ -214,7 +219,8 @@ RETRYABLE_WRITE_ERRORS = THROTTLING_ERRORS | {TRANSACTION_CONFLICT}
 # holding the item (``write_retrying_held``): the first plus up to 3 more,
 # waiting 0.05-0.1 s, 0.1-0.2 s and 0.2-0.4 s (at most 0.7 s in all), well
 # inside the functions' 10 s timeout, which botocore's own retries of
-# throttling already take part of (#200, #202).
+# throttling (at most ~3 s per call, ``repository.client_retries``) already
+# take part of (#200, #202). botocore never retries the conflict itself.
 HELD_WRITE_ATTEMPTS = 4
 HELD_WRITE_BACKOFF_SECONDS = 0.05
 
@@ -400,12 +406,16 @@ def retry_throttled[T](
     with exponential backoff and full jitter, and so is a
     ``ServiceUnavailableError``: a repository read (``paginate``,
     ``get_item_or_busy``) that already turned persistent throttling into the
-    503 of the API. Botocore's own retries (up to ~25 s in legacy mode) run
-    first, inside each attempt, so callers should keep that much slack after
-    the deadline. Any other error is raised at once. Only deploy-time writes
-    (seeds, profile migration) and the background copy of a requirement
-    profile use it; the API routes answer 503 to throttling instead, and try
-    a transaction conflict again only a few times (``write_retrying_held``).
+    503 of the API. Botocore's own retries run first, inside each attempt:
+    up to ~25 s per call in the functions that use this (legacy mode, kept by
+    ``CLIENT_RETRIES=legacy`` in the template; ``repository.client_retries``,
+    #202), so callers should keep that much slack after the deadline. Any
+    other error is raised at once. Only deploy-time writes (seeds, profile
+    migration) and the background jobs (copy and deletion of a requirement
+    profile, cleanup of removed exams) use it; the API routes, with at most
+    3 botocore attempts per call (~3 s), answer 503 to throttling instead,
+    and try a transaction conflict again only a few times
+    (``write_retrying_held``).
 
     Args:
         call: The DynamoDB call, without arguments.

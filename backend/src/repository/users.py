@@ -15,6 +15,7 @@ from botocore.exceptions import ClientError
 
 from domain.errors import MSG_SERVICE_BUSY, ServiceUnavailableError
 from domain.users import ADMIN_GROUP, Examiner
+from repository.client_retries import retry_config
 
 logger = logging.getLogger(__name__)
 
@@ -22,14 +23,20 @@ USER_POOL_ID_ENV = "USER_POOL_ID"
 # ListUsersInGroup returns at most 60 users per page.
 PAGE_SIZE = 60
 # Errors that mean "try again later" rather than a bug or a misconfiguration.
-# botocore already retried throttling a few times before raising.
+# botocore already tried both again before raising: the client's standard mode
+# repeats the limit (HTTP 400) and the internal error (HTTP 500), at most 3
+# attempts with about 3 s of backoff in the worst case (#202). The legacy mode
+# used before #202 never repeated TooManyRequestsException.
 TEMPORARY_ERRORS = frozenset({"TooManyRequestsException", "InternalErrorException"})
 
 
 @lru_cache(maxsize=1)
 def _client() -> Any:
-    """Return a cached Cognito client, reused across warm Lambda invocations."""
-    return boto3.client("cognito-idp")
+    """Return a cached Cognito client, reused across warm Lambda invocations.
+
+    At most 3 attempts per call, as the DynamoDB client (``repository.client_retries``).
+    """
+    return boto3.client("cognito-idp", config=retry_config())
 
 
 def reset_cache() -> None:
