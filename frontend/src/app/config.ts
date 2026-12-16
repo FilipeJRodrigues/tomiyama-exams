@@ -1,5 +1,7 @@
 /** Runtime configuration read from the `VITE_*` variables (see `.env.example`). */
 
+import { mocksRequested } from './mockMode';
+
 /** Base used for the API when mocks are on and no `VITE_API_URL` is set. */
 export const MOCK_API_URL = '/api';
 
@@ -39,8 +41,7 @@ function clean(value: string | undefined): string {
  * @throws ConfigError when mocks are off and a required variable is missing.
  */
 export function readConfig(env: EnvSource): AppConfig {
-  const rawMocks = clean(env.VITE_USE_MOCKS).toLowerCase();
-  const useMocks = rawMocks === '' ? env.DEV === true : rawMocks === 'true';
+  const useMocks = mocksRequested(env);
   const apiUrl = clean(env.VITE_API_URL).replace(/\/+$/, '');
 
   if (useMocks) {
