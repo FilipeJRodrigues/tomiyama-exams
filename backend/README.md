@@ -36,7 +36,7 @@ Precisa do [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-mode
 | Parâmetro | Padrão | Uso |
 | --- | --- | --- |
 | `AdminEmail` | (obrigatório) | Primeiro examinador; recebe a senha temporária e os alertas do Budgets. |
-| `AllowedOrigin` | `http://localhost:5173` | Lista de origens liberadas no CORS, separadas por vírgula; veja "CORS e Amplify" abaixo. |
+| `AllowedOrigin` | `http://localhost:5173` | Lista de origens liberadas no CORS, separadas por vírgula. No prod, o template recusa `http://localhost` (sem porta, `:5173` e `:4173`), e por isso um deploy do prod sem este parâmetro falha; veja "CORS e Amplify" abaixo. |
 | `BudgetLimitUsd` | `1` | Limite mensal (US$) do alerta do AWS Budgets: e-mail ao passar de 80% do real e de 100% da previsão. |
 | `Environment` | `dev` | `dev` ou `prod`; veja a tabela abaixo. |
 | `FunctionPermissionsBoundary` | (vazio) | ARN do limite de permissões (permissions boundary) dos papéis das funções. A esteira passa o da stack de CD; vazio, os papéis ficam sem limite, como num deploy manual sem a esteira. Veja "Limite de permissões dos papéis das funções" (card #179). |
@@ -72,7 +72,15 @@ Todas as funções escrevem no log group `/aws/lambda/<stack>`, um stream por fu
 - **dev:** o front local e o do Amplify, `AllowedOrigin="http://localhost:5173,https://main.<appid>.amplifyapp.com"`;
 - **prod:** só o domínio do Amplify, `AllowedOrigin=https://main.<appid>.amplifyapp.com`.
 
-O `<appid>` aparece no console do Amplify depois de criar o app. Na linha de comando, acrescente o par ao `--parameter-overrides`; no `samconfig.toml`, veja a linha comentada em `infra/samconfig.example.toml` (as aspas internas vão escapadas, `\"`). Sem o parâmetro, vale só `http://localhost:5173`; numa stack que já existe, o `sam deploy` reaproveita o valor anterior.
+O `<appid>` aparece no console do Amplify depois de criar o app. Na linha de comando, acrescente o par ao `--parameter-overrides`; no `samconfig.toml`, veja a linha comentada em `infra/samconfig.example.toml` (as aspas internas vão escapadas, `\"`). Sem o parâmetro, vale só `http://localhost:5173` (no prod, o deploy falha; veja abaixo); numa stack que já existe, o `sam deploy` reaproveita o valor anterior.
+
+**No prod, nada de `localhost` (card #130).** Com `Environment` `prod`, a regra `ProdAllowedOriginWithoutLocalhost` do template (seção `Rules`) recusa o change set se a lista tiver alguma destas origens, sozinha ou junto do domínio do Amplify:
+
+- `http://localhost`, sem porta;
+- `http://localhost:5173`, o `npm run dev` do front (porta fixa no `frontend/vite.config.ts`);
+- `http://localhost:4173`, o `npm run preview` (porta padrão do Vite).
+
+O erro diz "No prod, o AllowedOrigin não pode ter http://localhost…" e vale para o `sam deploy` e para a esteira (a ação `CreateChangeSet` falha antes da aprovação): o change set é recusado antes de criar ou mudar qualquer recurso. Como o padrão do parâmetro é `http://localhost:5173`, **um deploy do prod sem o `AllowedOrigin` falha**, de propósito: passe só o domínio do Amplify. As regras do CloudFormation comparam o item inteiro, sem prefixo nem expressão regular, então outra porta de `localhost` ainda passa; confira a lista antes do deploy do prod. No dev nada muda.
 
 ### Deploy do dev
 
@@ -229,6 +237,8 @@ Nome sugerido: `tomiyama-cd-dev`. Ele **não pode** começar com `tomiyama-dev-`
    ```
 
    `AdminEmail` é `NoEcho` na stack de CD, mas o valor fica visível na definição do pipeline (o `ParameterOverrides` da ação), para quem tem acesso à conta.
+
+   Numa stack de CD do prod (`Environment` `prod`), o `AllowedOrigin` leva só o domínio do Amplify. A stack de CD não confere as origens (o `AllowedOrigin` dela é um texto só, e as regras do CloudFormation não separam por vírgula), e o padrão dela também é `http://localhost:5173`: com `localhost`, ou sem o parâmetro, a stack de CD é criada, mas cada execução falha na ação `CreateChangeSet`, com a mensagem da regra do template do app (veja "CORS e Amplify").
 
    O `ParameterOverrides` cabe no limite do CodePipeline (1.000 caracteres por valor de configuração e 1 KB no JSON) porque a stack de CD aceita `AdminEmail` com até 254 caracteres, `AllowedOrigin` com até 500, só com minúsculas, números e `: / . , -`, e `BudgetLimitUsd` com até 10 (até 7 dígitos inteiros e 2 casas decimais, separadas por ponto, como `12.5`; sem sinal nem notação científica). O JSON leva também o ARN do limite dos papéis das funções (`FunctionPermissionsBoundary`, até 89 caracteres; card #179), e por isso o `AllowedOrigin` caiu de 600 para 500. A conta está no comentário do `AllowedOrigin`, em `infra/cd-pipeline.yaml`. Duas origens (localhost e Amplify) ocupam cerca de 66.
 
