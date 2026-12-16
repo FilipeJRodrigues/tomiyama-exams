@@ -19,6 +19,7 @@ import pytest
 from cfnlint.decode import decode
 
 from handlers import exam_removal_cleanup as cleanup
+from repository import client_retries
 from repository.answers import CLEANUP_FUNCTION_ENV, REMOVALS_PARTITION
 
 TEMPLATE = Path(__file__).resolve().parents[2] / "infra" / "template.yaml"
@@ -117,7 +118,8 @@ def test_rn020_cleanup_function_runs_in_the_background(template: dict[str, Any])
     assert properties["Environment"]["Variables"] == {
         cleanup.ITEMS_PER_SECOND_ENV: {
             "Fn::FindInMap": ["EnvConfig", {"Ref": "Environment"}, "RemovedAnswersPerSecond"]
-        }
+        },
+        client_retries.CLIENT_RETRIES_ENV: client_retries.LEGACY_RETRIES,
     }
 
 

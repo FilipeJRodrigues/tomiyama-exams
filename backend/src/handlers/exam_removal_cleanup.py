@@ -58,7 +58,8 @@ from repository.tables import DeadlineExceededError, retry_throttled
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-# Time kept after the deadline for botocore's internal retries (~25 s) and the
+# Time kept after the deadline for botocore's internal retries (~25 s, legacy
+# mode, kept by CLIENT_RETRIES=legacy in infra/template.yaml, #202) and the
 # last writes, as in the background jobs of the requirement profiles.
 SAFETY_MARGIN_SECONDS = 60
 ITEMS_PER_SECOND_ENV = "REMOVED_ANSWERS_PER_SECOND"

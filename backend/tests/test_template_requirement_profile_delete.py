@@ -15,6 +15,7 @@ import pytest
 from cfnlint.decode import decode
 
 from handlers import requirement_profile_delete as delete_worker
+from repository import client_retries
 from repository.requirement_profiles import (
     COPY_FUNCTION_ENV,
     DELETE_FUNCTION_ENV,
@@ -127,7 +128,8 @@ def test_rn017_deletion_function_runs_in_the_background(template: dict[str, Any]
     assert properties["Environment"]["Variables"] == {
         delete_worker.ITEMS_PER_SECOND_ENV: {
             "Fn::FindInMap": ["EnvConfig", {"Ref": "Environment"}, "DeleteItemsPerSecond"]
-        }
+        },
+        client_retries.CLIENT_RETRIES_ENV: client_retries.LEGACY_RETRIES,
     }
 
 

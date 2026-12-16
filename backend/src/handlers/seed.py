@@ -35,7 +35,8 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
 PHYSICAL_RESOURCE_ID = "initial-data"
-# Time kept after the deadline for botocore's internal retries (~25 s) and the
+# Time kept after the deadline for botocore's internal retries (~25 s, legacy
+# mode, kept by CLIENT_RETRIES=legacy in infra/template.yaml, #202) and the
 # response to CloudFormation (10 s timeout).
 SAFETY_MARGIN_SECONDS = 60
 DEADLINE_REASON = (

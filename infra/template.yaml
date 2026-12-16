@@ -1020,6 +1020,12 @@ Resources:
       Environment:
         Variables:
           COPY_ITEMS_PER_SECOND: !FindInMap [EnvConfig, !Ref Environment, CopyItemsPerSecond]
+          # Only on the 4 long functions (900 s): botocore's default retries
+          # on DynamoDB (legacy mode, up to 10 attempts and ~25 s per call),
+          # which the handler's 60 s SAFETY_MARGIN_SECONDS assumes. Without it
+          # (the API functions) at most 3 attempts and ~3 s per call
+          # (backend/src/repository/client_retries.py, #202).
+          CLIENT_RETRIES: legacy
       EventInvokeConfig:
         MaximumRetryAttempts: 2
         MaximumEventAgeInSeconds: 3600
@@ -1110,6 +1116,8 @@ Resources:
       Environment:
         Variables:
           DELETE_ITEMS_PER_SECOND: !FindInMap [EnvConfig, !Ref Environment, DeleteItemsPerSecond]
+          # Legacy retries, as in CopyRequirementProfileFunction (#202).
+          CLIENT_RETRIES: legacy
       EventInvokeConfig:
         MaximumRetryAttempts: 2
         MaximumEventAgeInSeconds: 3600
@@ -1560,7 +1568,8 @@ Resources:
   # and its event removed, exam_count - 1). Then one asynchronous Invoke of
   # the cleanup below with every exam removed ({"exam_ids": [...]}). 15 s:
   # the reads, up to 4 attempts of the transaction and the Invoke (up to
-  # about 7 s when the Lambda API hangs).
+  # about 7 s when the Lambda API hangs); each DynamoDB call makes at most 3
+  # botocore attempts, ~3 s of backoff when it meets the limit (#202).
   CloseEventWithRemovalsFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -1623,6 +1632,8 @@ Resources:
       Environment:
         Variables:
           REMOVED_ANSWERS_PER_SECOND: !FindInMap [EnvConfig, !Ref Environment, RemovedAnswersPerSecond]
+          # Legacy retries, as in CopyRequirementProfileFunction (#202).
+          CLIENT_RETRIES: legacy
       EventInvokeConfig:
         MaximumRetryAttempts: 2
         MaximumEventAgeInSeconds: 3600
@@ -2108,6 +2119,10 @@ Resources:
       # existing one); the handler stops 60 s before this limit and answers
       # FAILED, so the stack never hangs.
       Timeout: 900
+      Environment:
+        Variables:
+          # Legacy retries, as in CopyRequirementProfileFunction (#202).
+          CLIENT_RETRIES: legacy
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref BeltsTable
