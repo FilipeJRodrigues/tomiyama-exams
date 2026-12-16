@@ -64,7 +64,8 @@ const STEPS: Step[] = [
   {
     name: 'nova senha do primeiro acesso',
     title: 'Defina uma nova senha',
-    focusTitle: false,
+    // Since #187, like the other steps.
+    focusTitle: true,
     reach: async () => {
       const app = await renderApp({ route: paths.login });
       await app.user.type(await screen.findByLabelText(/^E-mail/), 'novo@example.com');

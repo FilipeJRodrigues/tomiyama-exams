@@ -70,7 +70,7 @@ function NewPasswordForm({ onDone }: { onDone: () => void }) {
   };
 
   return (
-    <AuthCard title="Defina uma nova senha">
+    <AuthCard title="Defina uma nova senha" focusTitle>
       <Text size="sm">A senha recebida por e-mail é temporária e precisa ser trocada.</Text>
       <form onSubmit={(event) => void handleSubmit(event)} noValidate>
         <Stack gap="md">
