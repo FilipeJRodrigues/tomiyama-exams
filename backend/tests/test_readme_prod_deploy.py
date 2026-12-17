@@ -340,13 +340,16 @@ def test_readme_prod_reads_the_change_set_parameters_in_one_page() -> None:
 
 
 def test_readme_prod_waits_for_the_cd_change_set_before_describing_and_executing_it() -> None:
-    """The order of #68 (create, wait, describe, execute, wait), on the prod CD stack."""
+    """The order of #68 (create, wait, describe, execute, wait), on the prod CD stack. The
+    delete-change-set (for a FAILED change set, or one not executed) is out of the order,
+    as in the dev's regression of #68."""
     commands = [
         tokens
         for _, tokens in cli_tests._commands(_subsection("Criar a stack de CD do prod"))
         if tokens[1] == "cloudformation"
     ]
-    steps = [" ".join(tokens[2:4]) if tokens[2] == "wait" else tokens[2] for tokens in commands]
+    sequence = [tokens for tokens in commands if tokens[2] != "delete-change-set"]
+    steps = [" ".join(tokens[2:4]) if tokens[2] == "wait" else tokens[2] for tokens in sequence]
 
     assert steps == [
         "create-change-set",
@@ -356,12 +359,12 @@ def test_readme_prod_waits_for_the_cd_change_set_before_describing_and_executing
         "wait stack-create-complete",
     ]
     assert {_option(tokens, "--stack-name") for tokens in commands} == {CD_STACK}
-    assert {_option(tokens, "--change-set-name") for tokens in commands[:4]} == {"criar"}
-    template = _option(commands[0], "--template-body")
+    assert {_option(tokens, "--change-set-name") for tokens in sequence[:4]} == {"criar"}
+    template = _option(sequence[0], "--template-body")
     assert template == "file://cd-pipeline.yaml"
     assert (INFRA / template.removeprefix("file://")).is_file()
-    assert _option(commands[0], "--change-set-type") == "CREATE"
-    assert "CAPABILITY_NAMED_IAM" in commands[0]
+    assert _option(sequence[0], "--change-set-type") == "CREATE"
+    assert "CAPABILITY_NAMED_IAM" in sequence[0]
 
 
 # ------------------------------------------------------------------ samconfig

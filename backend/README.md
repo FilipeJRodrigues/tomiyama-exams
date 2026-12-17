@@ -658,7 +658,7 @@ O `frontend/AMPLIFY.md` é só do dev; o passo a passo do Amplify no prod virá 
 
 ### Criar a stack de CD do prod
 
-São os passos 2 e 3 de "Criar a stack de CD" e "Concluir a conexão no console", com os nomes do prod da tabela de "Dev e prod lado a lado": perfil `tomiyama-prod`, stack `tomiyama-cd-prod`, arquivo `~/tomiyama-cd-prod.json` e conexão `cd-tomiyama-prod`. Os comandos abaixo já vêm com eles. O passo 1 de lá (ler os parâmetros atuais da stack do app) não se aplica: a `tomiyama-prod` ainda não existe, e os valores vêm desta seção. O passo 4 de lá (mudar a stack de CD depois) está em "Atualizar a stack de CD do prod".
+São os passos 2 e 3 de "Criar a stack de CD" e "Concluir a conexão no console", com os nomes do prod da tabela de "Dev e prod lado a lado": perfil `tomiyama-prod`, stack `tomiyama-cd-prod`, arquivo `~/tomiyama-cd-prod.json` e conexão `cd-tomiyama-prod`. Todo comando que esses passos mandam rodar está nesta subseção, já com esses nomes, inclusive o que apaga o change set `criar`. Os de lá levam o perfil `tomiyama` e a `tomiyama-cd-dev` e agem no projeto do dev: de lá, leia só as explicações. O passo 1 de lá (ler os parâmetros atuais da stack do app) não se aplica: a `tomiyama-prod` ainda não existe, e os valores vêm desta seção. O passo 4 de lá (mudar a stack de CD depois) está em "Atualizar a stack de CD do prod".
 
 - **Nome.** `tomiyama-cd-prod` não começa com `tomiyama-prod-`, o prefixo da stack do app, como "Criar a stack de CD" exige.
 - **Arquivo de parâmetros.** Fica fora do repositório, porque tem o e-mail real: `tomiyama-cd-prod.json`, na sua pasta pessoal (`~`).
@@ -674,7 +674,7 @@ São os passos 2 e 3 de "Criar a stack de CD" e "Concluir a conexão no console"
   ```
 
   Troque `voce@example.com` pelo e-mail real do examinador inicial do prod, `<appid>` pelo do app do prod e `5` pelo valor escolhido em "Preparar o projeto do prod". Os outros parâmetros da stack de CD (`RepositoryId`, `BranchName` e `SamCliVersion`) ficam no padrão, como no dev: o mesmo repositório e o mesmo `main`. O `AllowedOrigin` leva só o domínio do Amplify: a stack de CD não confere as origens, e a regra do app só recusa `localhost` na execução do change set, depois da aprovação (veja "CORS e Amplify"). Guarde o arquivo: ele serve a todo change set `atualizar` da stack de CD do prod, e o `AdminEmail` é `NoEcho` nela (o `describe-stacks` da `tomiyama-cd-prod` mostra `****`; o valor aparece nos parâmetros da `tomiyama-prod` e na definição do pipeline).
-- **Comandos.** Os do passo 3 de "Criar a stack de CD", com os nomes do prod (as explicações estão lá). Na raiz do repositório:
+- **Comandos.** Todos os do passo 3 de "Criar a stack de CD", com os nomes do prod; as explicações estão lá. Na raiz do repositório:
 
   ```bash
   cd infra
@@ -690,7 +690,7 @@ São os passos 2 e 3 de "Criar a stack de CD" e "Concluir a conexão no console"
     --query "{Status: Status, StatusReason: StatusReason, Changes: Changes[].ResourceChange.[Action,LogicalResourceId,ResourceType,Replacement]}"
   ```
 
-  Com `CREATE_COMPLETE` e toda linha `Add`, execute:
+  Confira o `Status` na tabela; o `wait change-set-create-complete` sai com erro se o change set terminar `FAILED`. Com `FAILED`, o motivo está no `StatusReason`: não execute; corrija a causa e apague o change set antes de criá-lo de novo com o mesmo nome. Apague do mesmo jeito um `CREATE_COMPLETE` que você decidiu não executar (com um `AllowedOrigin` errado no arquivo, por exemplo): criado e não executado, ele continua na stack, e o próximo `create-change-set` com o nome `criar` falha (`AlreadyExistsException`) enquanto ele estiver lá. Para apagar: `aws cloudformation delete-change-set --stack-name tomiyama-cd-prod --change-set-name criar --region us-east-2 --profile tomiyama-prod`. Com `CREATE_COMPLETE` e toda linha `Add`, execute:
 
   ```bash
   aws cloudformation execute-change-set --stack-name tomiyama-cd-prod --change-set-name criar \
@@ -752,7 +752,7 @@ Conferidas no README e no histórico do `main` (`git log --first-parent`):
 - **"Voltar a stack de CD para antes do #179":** a `tomiyama-cd-prod` nunca teve uma versão anterior ao #179, então não há para onde voltar. Tirar o limite do prod seria uma decisão nova do responsável.
 - **"Remover a stack de CD":** a `tomiyama-prod` usa o papel e o limite que a stack de CD cria, e o passo 1 de lá troca o papel com um `sam deploy` manual. Com o prod no ar, não remova a `tomiyama-cd-prod`; se um dia for preciso, é outra decisão do responsável.
 
-Valem no prod, com os nomes da tabela: "Rodar escolhendo o commit", "Confira as mudanças de IAM", "Quando não há mudanças", "Custo estimado" e "Limite de permissões dos papéis das funções". "Pool do Cognito no prod" e "CORS e Amplify" são do prod, e os comandos delas já trazem o perfil `tomiyama-prod`.
+Valem no prod, com os nomes da tabela: "Rodar escolhendo o commit", "Confira as mudanças de IAM", "Quando não há mudanças", "Custo estimado" e "Limite de permissões dos papéis das funções". "Pool do Cognito no prod" é do prod, e o comando que ele manda rodar já traz o perfil `tomiyama-prod`. Em "CORS e Amplify", o começo também serve ao dev (o `AllowedOrigin` do dev, com `localhost`, e o `--parameter-overrides` e o `samconfig.toml` do deploy manual); o trecho de "No prod, nada de `localhost`" (card #130) até o fim da seção é do prod, e os comandos dele já trazem o perfil `tomiyama-prod`.
 
 ### Primeira execução no prod
 
