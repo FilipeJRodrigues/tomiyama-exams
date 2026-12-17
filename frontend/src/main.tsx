@@ -12,15 +12,13 @@ import { RouterProvider, createBrowserRouter } from 'react-router';
 import { AppProviders } from './app/AppProviders';
 import { ConfigError, readConfig, type AppConfig } from './app/config';
 import { ConfigErrorScreen } from './app/ConfigErrorScreen';
+import { startMockApi } from './app/mockGate';
 import { createQueryClient } from './app/queryClient';
 import { createRoutes } from './app/routes';
 import { createAuth } from './auth/createAuth';
 
 async function bootstrap(config: AppConfig) {
-  if (config.useMocks) {
-    const { startMockWorker } = await import('./mocks/browser');
-    await startMockWorker(config.apiUrl);
-  }
+  if (config.useMocks) await startMockApi(config.apiUrl);
   const auth = await createAuth(config);
   const router = createBrowserRouter(createRoutes({ useMocks: config.useMocks }));
   return { auth, router };

@@ -19,6 +19,8 @@ Antes de começar, faça o deploy da stack `tomiyama-dev` (veja [`backend/README
 
    Não são segredos, mas ficam só no console: não os versione. Se mudar alguma depois, rode o build de novo (**Redeploy this version**), porque o Vite grava os valores no site durante o build.
 
+   Com `VITE_USE_MOCKS=false` (ou sem a variável, como na CI), o build deixa fora do site todo o código simulado: o MSW, a API, o login e os dados simulados (`src/mocks/`, `auth/mockAuth`, `auth/mockConstants`) e o `mockServiceWorker.js`. Esse arquivo fica em `frontend/public/` porque o `npm run dev` o serve e o MSW o atualiza ali; o `vite.config.ts` apaga a cópia do `dist/` (`scripts/mockWorker.ts`). Use exatamente `false`: outro valor que também desliga os mocks (como `FALSE`) passa na conferência do build, mas deixa esse código no site, sem uso, e o build avisa. Um build local com `VITE_USE_MOCKS=true` mantém os mocks, para conferir o site com `npm run preview` sem a AWS.
+
 6. **Salve e publique** (**Save and deploy**) e espere o primeiro build terminar.
 7. **Rotas do React.** Em **Hosting → Rewrites and redirects**, adicione a regra abaixo para que recarregar uma página como `/alunos/123` abra o site em vez de dar 404 (todo caminho sem extensão de arquivo estático cai no `index.html`):
 

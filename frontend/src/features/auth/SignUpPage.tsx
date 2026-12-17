@@ -3,6 +3,7 @@ import { IconCircleCheck } from '@tabler/icons-react';
 import { useId, useRef, useState, type SubmitEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 
+import { MOCKS_BUNDLED } from '../../app/mockGate';
 import { paths } from '../../app/navigation';
 import {
   MOCK_EXISTING_EMAIL,
@@ -66,7 +67,7 @@ function AccountForm({ initialEmail, returning, simulated, onCreated }: AccountF
 
   return (
     <AuthCard title="Cadastre-se" focusTitle={returning}>
-      {simulated && (
+      {MOCKS_BUNDLED && simulated && (
         <Alert color="orange" variant="light" title="Dados simulados" role="note">
           O e-mail “{MOCK_EXISTING_EMAIL}” simula uma conta que já existe.
         </Alert>
@@ -195,7 +196,7 @@ function ConfirmForm({ email, simulated, onConfirmed, onChangeEmail }: ConfirmFo
   return (
     <AuthCard title="Confirme seu e-mail" focusTitle>
       <Text>Enviamos um código para {email}.</Text>
-      {simulated && (
+      {MOCKS_BUNDLED && simulated && (
         <Alert color="orange" variant="light" title="Dados simulados" role="note">
           O código é “{MOCK_SIGN_UP_CODE}”; “{MOCK_EXPIRED_CODE}” simula um código expirado.
         </Alert>

@@ -1,9 +1,18 @@
 /// <reference types="vitest/config" />
+import { rm } from 'node:fs/promises';
+import path from 'node:path';
+
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
+import { mockWorkerPlugin } from './scripts/mockWorker.ts';
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    // A build without the mocks leaves `public/mockServiceWorker.js` out of `dist/`.
+    mockWorkerPlugin({ remove: (dir, file) => rm(path.join(dir, file), { force: true }) }),
+  ],
   server: { port: 5173, strictPort: true },
   test: {
     globals: true,

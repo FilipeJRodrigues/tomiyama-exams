@@ -13,6 +13,7 @@ import { IconCircleCheck } from '@tabler/icons-react';
 import { useId, useState, type SubmitEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 
+import { MOCKS_BUNDLED } from '../../app/mockGate';
 import { paths } from '../../app/navigation';
 import type { LoginRedirectState } from '../../app/guards';
 import {
@@ -165,7 +166,7 @@ export function LoginPage() {
 
   return (
     <AuthCard title="Entrar" focusTitle={passwordResetEmail !== null}>
-      {supportsRoleChoice && (
+      {MOCKS_BUNDLED && supportsRoleChoice && (
         <Alert color="orange" title="Dados simulados" role="note">
           Qualquer e-mail entra. A senha “{MOCK_TEMPORARY_PASSWORD}” simula o primeiro acesso. Como
           examinador, o e-mail “{MOCK_MASTER_EMAIL}” entra como administrador master. O e-mail “

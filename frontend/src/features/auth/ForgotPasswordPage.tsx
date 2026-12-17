@@ -3,6 +3,7 @@ import { IconCircleCheck, IconInfoCircle } from '@tabler/icons-react';
 import { useEffect, useId, useRef, useState, type SubmitEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 
+import { MOCKS_BUNDLED } from '../../app/mockGate';
 import { paths } from '../../app/navigation';
 import { MOCK_EXPIRED_CODE, MOCK_RESET_CODE } from '../../auth/mockConstants';
 import { AuthError } from '../../auth/types';
@@ -276,7 +277,7 @@ function ResetForm({ email, resetRequired, simulated, onDone, onChangeEmail }: R
         <span style={{ whiteSpace: 'nowrap' }}>{COGNITO_SENDER}</span>. Se ele não aparecer em
         alguns minutos, veja a caixa de spam.
       </Text>
-      {simulated && (
+      {MOCKS_BUNDLED && simulated && (
         <Alert color="orange" variant="light" title="Dados simulados" role="note">
           O código é “{MOCK_RESET_CODE}”; “{MOCK_EXPIRED_CODE}” simula um código expirado.
         </Alert>
