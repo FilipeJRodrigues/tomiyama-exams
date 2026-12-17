@@ -84,7 +84,7 @@ Como o padrão do parâmetro é `http://localhost:5173`, **um deploy do prod sem
 
 **Quando a regra age.** O CloudFormation avalia as regras ao executar o change set, e não ao criá-lo (provas na AWS, card #130). O change set é criado normalmente (`CREATE_COMPLETE`), e a execução falha antes de criar ou mudar qualquer recurso. O motivo fica nos eventos da stack: "Parameter validation failed: assertion error: No prod, o AllowedOrigin não pode ter http://localhost…". No `sam deploy`, o erro aparece na execução, depois de o change set ser criado (e confirmado, com `confirm_changeset`). Na esteira, a ação `CreateChangeSet` passa, e a aprovação manual acontece. Quem falha é a ação `ExecuteChangeSet`, depois da aprovação. Para ler os eventos pela CLI: `aws cloudformation describe-stack-events --stack-name <stack> --region us-east-2 --profile tomiyama --max-items 10 --output table --query "StackEvents[].[Timestamp,ResourceStatus,ResourceStatusReason]"`.
 
-**Conferir antes de aprovar.** Como a regra só age depois da aprovação, confira o `AllowedOrigin` nos parâmetros do change set antes de aprovar uma execução do prod: na página do change set, no console, ou com `aws cloudformation describe-change-set --stack-name <stack> --change-set-name codepipeline-changeset --region us-east-2 --profile tomiyama --query "Parameters[?ParameterKey=='AllowedOrigin'].ParameterValue" --output text`. Tem de vir só o domínio do Amplify. Se vier `localhost`, rejeite e corrija o `AllowedOrigin` da stack de CD (passo 4 de "Criar a stack de CD").
+**Conferir antes de aprovar.** Como a regra só age depois da aprovação, confira o `AllowedOrigin` nos parâmetros do change set antes de aprovar uma execução do prod: na página do change set, no console, ou com `aws cloudformation describe-change-set --stack-name <stack> --change-set-name codepipeline-changeset --region us-east-2 --profile tomiyama --no-paginate --query "Parameters[?ParameterKey=='AllowedOrigin'].ParameterValue" --output text`. Tem de vir só o domínio do Amplify. O `--no-paginate` faz uma chamada só, e os `Parameters` vêm inteiros nela. Sem ele, num change set grande, como os do app (cada commit muda o código de todas as funções), a AWS CLI pede as mudanças em várias páginas e, com `--output text`, escreve cada página à parte, só com os `Parameters` na primeira: cada página seguinte imprimiria `None` depois da origem. Se vier `localhost`, rejeite e corrija o `AllowedOrigin` da stack de CD (passo 4 de "Criar a stack de CD").
 
 **Depois da falha.** O que fazer depende do status em que a stack do app ficou (`aws cloudformation describe-stacks --stack-name <stack> --region us-east-2 --profile tomiyama --query "Stacks[0].StackStatus" --output text`):
 
@@ -103,6 +103,8 @@ STATUS=${STATUS//$'\r'/}
 if [ "$STATUS" = "ROLLBACK_COMPLETE" ]; then
   aws cloudformation delete-stack --stack-name "$STACK" --region us-east-2 --profile tomiyama
   aws cloudformation wait stack-delete-complete --stack-name "$STACK" --region us-east-2 --profile tomiyama
+elif [ -z "$STATUS" ]; then
+  echo "Não consegui ler o status da stack $STACK (o erro da AWS CLI está acima): nada foi apagado."
 else
   echo "A stack $STACK está em '$STATUS', não em ROLLBACK_COMPLETE: nada foi apagado."
 fi
