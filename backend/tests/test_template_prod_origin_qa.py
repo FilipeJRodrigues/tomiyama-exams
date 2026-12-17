@@ -9,7 +9,9 @@ the approver rejecting ``localhost``, the pipeline role without ``DeleteStack`` 
 against ``infra/cd-pipeline.yaml``), and, in the block, the same region and profile in
 every call and the ``\\r`` removed in Git Bash too (it strips only a ``\\r`` followed by
 the last line break, so the ``\\r\\n`` cases of the other file test the line only on
-Linux).
+Linux). The second round locks the message of the block: a failed read is said to be one,
+and a status that was read is named (removing or inverting the empty case kept every test
+green, since both messages end in "nada foi apagado").
 """
 
 import fnmatch
@@ -120,3 +122,43 @@ def test_template_prod_origin_qa_block_strips_a_lone_carriage_return(
 
     assert any(call[1] == "delete-stack" for call in calls) is deleted
     assert (origin.NOT_DELETED in out) is not deleted
+
+
+CANNOT_READ = "Não consegui ler o status da stack"
+
+
+@origin.needs_bash
+@pytest.mark.parametrize(
+    ("status", "fail"),
+    [(r"ROLLBACK_COMPLETE\n", True), ("", False), (r"\n", False), (r"\r\n", False), (r"\r", False)],
+)
+def test_template_prod_origin_qa_block_says_when_the_read_failed(status: str, fail: bool) -> None:
+    """A failed read leaves the error on stderr and nothing (or only a line break) on
+    stdout. The block says it could not read the status, not that the stack is in ''."""
+    calls, out = origin._run_delete_block(status, fail=fail)
+
+    assert [call[:2] for call in calls] == [["cloudformation", "describe-stacks"]]
+    assert f"{CANNOT_READ} {origin.STACK_PLACEHOLDER}" in out
+    assert origin.NOT_DELETED in out
+    assert "está em" not in out
+
+
+@origin.needs_bash
+@pytest.mark.parametrize(
+    "status",
+    [
+        r"UPDATE_ROLLBACK_COMPLETE\n",
+        r"UPDATE_ROLLBACK_COMPLETE\r\n",
+        r"UPDATE_ROLLBACK_COMPLETE\r",
+        r"None\n",
+    ],
+)
+def test_template_prod_origin_qa_block_names_the_status_it_read(status: str) -> None:
+    """A status that was read, even None, is named; the prod on the previous version is
+    never reported as a failed read."""
+    calls, out = origin._run_delete_block(status)
+    read = status.replace(r"\r", "").replace(r"\n", "")
+
+    assert [call[:2] for call in calls] == [["cloudformation", "describe-stacks"]]
+    assert f"está em '{read}', não em ROLLBACK_COMPLETE: {origin.NOT_DELETED}" in out
+    assert CANNOT_READ not in out
