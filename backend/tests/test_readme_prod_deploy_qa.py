@@ -19,12 +19,19 @@ held:
   ARN of the boundary in the first run (a mutation run removed each one with every test
   green);
 - the bash blocks of the section run with the real AWS CLI against a local fake endpoint,
-  with paginated answers and ``--output text`` (the failure of #130): nothing goes to AWS.
+  with paginated answers and ``--output text`` (the failure of #130): nothing goes to AWS;
+- second round (after the fix of the QA's failures): "Atualizar a stack de CD do prod" is
+  step 4 of "Criar a stack de CD" with the prod names (file, stack, profile: a dev name
+  there makes the prod CD stack point its pipeline at a dev app stack), no bash line of the
+  section carries a dev name, the ``REVIEW_IN_PROGRESS`` of a new stack is the one the
+  ``CreateChangeSet`` reference gives, and the listing of the retained resources, with the
+  real AWS CLI, reads every page of the events before the filter (``--output table``).
 """
 
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -233,6 +240,18 @@ SAFETY = [
         "Deploys seguintes no prod",
         "Se o `UserPool` ou uma tabela aparecer com Replacement `True` ou `Conditional`, rejeite",
     ),
+    # Second round: the DELETE_SKIPPED of the rollback was not seen in a real failure, so
+    # an empty listing must not end the search for retained resources.
+    (
+        "Primeira execução no prod",
+        "Se nada aparecer, não conclua que nada ficou retido: confira à mão, no console do "
+        "projeto do prod, em us-east-2, o Cognito (o pool `tomiyama-prod-users`), o DynamoDB "
+        "(as tabelas do app) e o S3 (o bucket de imagens;",
+    ),
+    (
+        "Atualizar a stack de CD do prod",
+        "Com o arquivo do dev, a `tomiyama-cd-prod` passaria a usar os parâmetros do dev",
+    ),
 ]
 
 
@@ -245,6 +264,8 @@ SAFETY_IDS = [
     "sam-cli-no-prod",
     "regra-de-ouro",
     "replacement",
+    "retidos-sem-delete-skipped",
+    "arquivo-do-dev-na-cd-prod",
 ]
 
 
@@ -271,6 +292,46 @@ BASH = shutil.which("bash")
 NS = "http://cloudformation.amazonaws.com/doc/2010-05-15/"
 TABLES = [f"tomiyama-prod-T{index}-X1" for index in range(7)]
 OFF = TABLES[3]
+# DescribeStackEvents of a first deploy that failed after creating resources, newest
+# first: the retained resources on the first and the last page only, and more than 20
+# events before the last ones (a --max-items 20 or a --no-paginate would miss them).
+RETAINED = {
+    "UserPool": ("AWS::Cognito::UserPool", "us-east-2_pool"),
+    "BeltsTable": ("AWS::DynamoDB::Table", "tomiyama-prod-BeltsTable-X1"),
+    "ImagesBucket": ("AWS::S3::Bucket", "tomiyama-prod-imagesbucket-x1"),
+    "FirstAdminUser": ("AWS::Cognito::UserPoolUser", "admin-inicial"),
+}
+
+
+def _skipped(logical: str) -> tuple[str, str, str, str]:
+    kind, physical = RETAINED[logical]
+    return (logical, kind, "DELETE_SKIPPED", physical)
+
+
+EVENT_PAGES: dict[str, tuple[list[tuple[str, str, str, str]], str | None]] = {
+    "1": (
+        [
+            ("tomiyama-prod", "AWS::CloudFormation::Stack", "ROLLBACK_COMPLETE", "stack-id"),
+            _skipped("UserPool"),
+            ("ListBeltsFunction", "AWS::Lambda::Function", "DELETE_COMPLETE", "fn-belts"),
+            _skipped("BeltsTable"),
+        ],
+        "2",
+    ),
+    "2": (
+        [(f"Fn{i}", "AWS::Lambda::Function", "DELETE_COMPLETE", f"fn-{i}") for i in range(20)],
+        "3",
+    ),
+    "3": (
+        [
+            _skipped("ImagesBucket"),
+            _skipped("FirstAdminUser"),
+            ("InitialData", "Custom::InitialData", "CREATE_FAILED", "seed"),
+            ("UserPool", "AWS::Cognito::UserPool", "CREATE_COMPLETE", "us-east-2_pool"),
+        ],
+        None,
+    ),
+}
 
 
 def _cfn(action: str, page: str) -> str:
@@ -284,6 +345,21 @@ def _cfn(action: str, page: str) -> str:
             f"<StackSummaries><member><StackName>{name}</StackName><StackId>i</StackId>"
             f"<StackStatus>{status}</StackStatus>"
             "<CreationTime>2026-12-17T00:00:00Z</CreationTime></member></StackSummaries>"
+        )
+    elif action == "DescribeStackEvents":
+        events, next_page = EVENT_PAGES[page]
+        body = (
+            "<StackEvents>"
+            + "".join(
+                f"<member><StackId>i</StackId><EventId>e{page}-{index}</EventId>"
+                f"<StackName>{prod.APP_STACK}</StackName>"
+                f"<LogicalResourceId>{logical}</LogicalResourceId>"
+                f"<PhysicalResourceId>{physical}</PhysicalResourceId>"
+                f"<ResourceType>{kind}</ResourceType><Timestamp>2026-12-17T00:00:00Z</Timestamp>"
+                f"<ResourceStatus>{status}</ResourceStatus></member>"
+                for index, (logical, kind, status, physical) in enumerate(events)
+            )
+            + "</StackEvents>"
         )
     else:  # ListStackResources: a table and a role, then no table, then six tables
         items, next_page = {
@@ -443,3 +519,128 @@ def test_readme_prod_qa_project_listing_with_the_real_cli(tmp_path: Path) -> Non
         "GetApis 2",
         "GetApis 3",
     ]
+
+
+@needs_cli
+def test_readme_prod_qa_retained_listing_reads_every_page_with_the_real_cli(
+    tmp_path: Path,
+) -> None:
+    """ "Primeira execução no prod", item 3: the table output builds the full result of
+    every page before the query, so the DELETE_SKIPPED of the last page shows up in one
+    table (with --output text the query would run page by page, #130)."""
+    blocks = re.findall(r"```bash\n(.*?)```", prod._subsection("Primeira execução no prod"), re.S)
+    (block,) = [block for block in blocks if "DELETE_SKIPPED" in block]
+    out, calls = _run_block(block, tmp_path)
+    rows = [line for line in out.splitlines() if line.strip().startswith("|")]
+
+    assert calls == [f"DescribeStackEvents {page} {prod.APP_STACK}" for page in "123"]
+    assert out.count("DescribeStackEvents") == 1  # one table, not one per page
+    for logical, (kind, physical) in RETAINED.items():
+        assert [row for row in rows if logical in row and kind in row and physical in row], (
+            logical,
+            out,
+        )
+    assert "DELETE_COMPLETE" not in out and "fn-belts" not in out and "fn-0" not in out
+    assert "CREATE_FAILED" not in out and "stack-id" not in out
+
+
+# ------------------------------------------------------------------ the CD stack commands
+DEV_PROFILE = re.compile(r"--profile[ =]tomiyama(?![\w-])")
+
+
+def _dev_cd_step(number: int) -> str:
+    """Step ``number`` of the numbered list of "Criar a stack de CD" (the dev's)."""
+    text = cli_tests.README.read_text(encoding="utf-8")
+    start = text.index("\n### Criar a stack de CD\n")
+    section = text[start : text.index("\n### ", start + 1)]
+    begin = section.index(f"\n{number}. ")
+    following = section.find(f"\n{number + 1}. ", begin)
+    return section[begin : following if following != -1 else len(section)]
+
+
+def _as_prod(line: str) -> str:
+    """The dev line with the prod names of "Dev e prod lado a lado"."""
+    return DEV_PROFILE.sub(f"--profile {PROFILE}", line).replace(prod.DEV_CD_STACK, prod.CD_STACK)
+
+
+def _runbook(markdown: str, swap: Any = None) -> list[tuple[str, ...]]:
+    """Each line of the bash blocks (continuations joined) and then each inline ``aws``
+    command of the text, after ``swap``. An ``aws`` command becomes its verb and its
+    options in any order; any other line (``cd infra``, ``PARAMS_FILE=...``) stays as
+    written."""
+    lines = []
+    for block in re.findall(r"```bash\n(.*?)```", markdown, flags=re.S):
+        joined = re.sub(r"\\\n\s*", " ", block)
+        lines += [" ".join(line.split()) for line in joined.splitlines() if line.strip()]
+    prose = re.sub(r"```.*?```", " ", markdown, flags=re.S)
+    lines += [" ".join(span.split()) for span in re.findall(r"`(aws [^`]+)`", prose)]
+    found: list[tuple[str, ...]] = []
+    for line in map(swap or str, lines):
+        if not line.startswith("aws "):
+            found.append((line,))
+            continue
+        tokens = shlex.split(line)
+        size = 4 if tokens[2] == "wait" else 3
+        rest, options = tokens[size:], []
+        while rest:
+            name = rest.pop(0)
+            value = rest.pop(0) if rest and not rest[0].startswith("--") else ""
+            options.append(f"{name} {value}".strip())
+        found.append((*tokens[:size], *sorted(options)))
+    return found
+
+
+def test_readme_prod_qa_cd_update_is_step_4_with_the_prod_names() -> None:
+    """With the dev parameter file (or the app stack in --stack-name), the change set would
+    point the prod CD stack at the app stack tomiyama-dev, with Environment dev and
+    localhost, in the prod project; the section-wide test accepts either prod stack name
+    and does not read the PARAMS_FILE line. The waiter of an update is the update one (#68)
+    and the second describe shows the values (--include-property-values)."""
+    markdown = prod._subsection("Atualizar a stack de CD do prod")
+    dev = _runbook(_dev_cd_step(4), _as_prod)
+    update = _runbook(markdown)
+    commands = [line for line in update if line[0] == "aws"]
+    in_blocks = _runbook("".join(re.findall(r"```bash\n.*?```", markdown, flags=re.S)))
+
+    assert len(dev) >= 9, dev  # cd, PARAMS_FILE, 3 + 1 + 2 commands, and the delete
+    assert update == dev
+    assert (f'PARAMS_FILE="$(cygpath -m ~ 2>/dev/null || echo ~)/{prod.CD_STACK}.json"',) in update
+    assert {
+        option for line in commands for option in line if option.startswith("--stack-name")
+    } == {f"--stack-name {prod.CD_STACK}"}
+    assert in_blocks[-1][:4] == ("aws", "cloudformation", "wait", "stack-update-complete")
+    assert [line for line in commands if "--include-property-values" in line]
+
+
+def test_readme_prod_qa_bash_lines_carry_no_dev_name() -> None:
+    """test_readme_prod_commands_use_the_prod_profile_and_region reads only the aws
+    commands; a dev name in an assignment (the parameter file) escapes it."""
+    lines = [
+        line
+        for block in re.findall(r"```(?:bash|json)\n(.*?)```", prod._section(), flags=re.S)
+        for line in block.splitlines()
+    ]
+    dev = re.compile(rf"{prod.DEV_CD_STACK}|{prod.DEV_APP_STACK}(?![\w-])|{DEV_PROFILE.pattern}")
+
+    assert len(lines) >= 60, len(lines)
+    assert not [line for line in lines if dev.search(line)]
+
+
+def test_readme_prod_qa_review_in_progress_is_the_create_change_set_state() -> None:
+    """ "Nada além do prod no projeto" lets the app stack be in REVIEW_IN_PROGRESS before
+    the first deploy: the reference of CreateChangeSet (in botocore) says a change set of a
+    new stack creates it in that state, with no template or resources, until executed."""
+    model = botocore.session.get_session().get_service_model("cloudformation")
+    text = prod._flat(prod._subsection("Nada além do prod no projeto"))
+
+    assert "The stack will be in the REVIEW_IN_PROGRESS state until you execute the change set" in (
+        _doc("cloudformation", "CreateChangeSetInput", "ChangeSetType")
+    )
+    assert "REVIEW_IN_PROGRESS" in model.shape_for("StackStatus").enum
+    assert (
+        "a `tomiyama-prod` só se a esteira já rodou: em `REVIEW_IN_PROGRESS`, sem recursos" in text
+    )
+    assert "/APIReference/API_CreateChangeSet.html" in text
+    assert "a `tomiyama-prod` continua em `REVIEW_IN_PROGRESS`" in prod._flat(
+        prod._subsection("Primeira execução no prod")
+    )
