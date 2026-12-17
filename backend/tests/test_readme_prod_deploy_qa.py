@@ -1,0 +1,445 @@
+"""QA coverage of card #133, the "Deploy do prod" section of ``backend/README.md``.
+
+``test_readme_prod_deploy.py`` locks the names, the parameter file, the profile of every
+command and the sections the text quotes. These tests lock what the QA checked and no test
+held:
+
+- the wide grants (a resource with ``*`` not scoped by the stack names) of the CD stack and
+  of the app are exactly the ones "Nada além do prod no projeto" was written for: a new one
+  fails here and asks to revise the condition;
+- the temporary password of the first examiner lasts the Cognito default, 7 days (the
+  template sets no ``TemporaryPasswordValidityDays``; botocore carries the API reference
+  text), and ``--message-action RESEND`` sends a new one;
+- ``aws login`` is exempt from the model checks of ``test_readme_aws_cli_qa.py`` (it is a
+  customization of the AWS CLI v2): here it takes only the options of ``aws login help``;
+- ``list-user-pools`` needs ``--max-results``, and with it the AWS CLI makes a single call
+  (seen with the AWS CLI 2.39.1): the value is the largest page the API gives;
+- the free quotas of the pipeline in a second project stay "not checked";
+- the sentences that keep the operator off the dev project and the prod up, and the exact
+  ARN of the boundary in the first run (a mutation run removed each one with every test
+  green);
+- the bash blocks of the section run with the real AWS CLI against a local fake endpoint,
+  with paginated answers and ``--output text`` (the failure of #130): nothing goes to AWS.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import botocore.session
+import pytest
+import test_cd_pipeline_template as cd_tests
+import test_readme_aws_cli_qa as cli_tests
+import test_readme_prod_deploy as prod
+
+PROFILE = prod.PROFILE
+REGION = prod.REGION
+
+
+@pytest.fixture(scope="module")
+def cd() -> dict[str, Any]:
+    return cd_tests._load(prod.CD_TEMPLATE)
+
+
+@pytest.fixture(scope="module")
+def app() -> dict[str, Any]:
+    return cd_tests._load(prod.APP_TEMPLATE)
+
+
+# ------------------------------------------------------------------ wide grants
+# (where, Sid or function, resource) of each Allow on a resource with "*" that is not
+# scoped by the app stack or the CD stack. The first five are what the condition of
+# "Nada além do prod no projeto" is about; the others reach no pool, API or data of
+# another stack: API Gateway tags (no policy of these stacks depends on tags; see "O que
+# continua aberto"), log group metadata and template validation (no resource level).
+EXPECTED_WIDE = {
+    ("FunctionBoundaryPolicy", "AppUserPools", "userpool/*"),
+    ("CloudFormationExecutionRole", "CognitoUserPools", "userpool/*"),
+    ("CloudFormationExecutionRole", "CognitoCreateUserPool", "*"),
+    ("CloudFormationExecutionRole", "HttpApi", "/apis/*"),
+    ("PostConfirmationFunction", "", "userpool/*"),
+    ("CloudFormationExecutionRole", "HttpApi", "/tags/*"),
+    ("CloudFormationExecutionRole", "LogsDescribeNoResourceLevel", "*"),
+    ("PipelineRole", "ValidateTemplate", "*"),
+}
+
+
+def _wide(where: str, sid: str, resources: Any) -> set[tuple[str, str, str]]:
+    """The wide resources of one Allow statement, each by the part after the last ":"."""
+    found = set()
+    for resource in map(str, cd_tests._as_list(resources)):
+        if "*" in resource and prod.APP_STACK not in resource and prod.CD_STACK not in resource:
+            found.add((where, sid, resource.rsplit(":", 1)[-1]))
+    return found
+
+
+def _app_statements(app: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """(function, statement) of the inline statements of each function; the SAM policy
+    templates take a Ref of one table, bucket or pool, never a wildcard."""
+    return [
+        (name, statement)
+        for name, resource in app["Resources"].items()
+        if resource["Type"] == "AWS::Serverless::Function"
+        for policy in resource["Properties"].get("Policies", [])
+        if isinstance(policy, dict)
+        for statement in policy.get("Statement", [])
+    ]
+
+
+def test_readme_prod_qa_wide_grants_are_the_ones_the_condition_covers(
+    cd: dict[str, Any], app: dict[str, Any]
+) -> None:
+    resolver = prod._cd_resolver(cd, prod._prod_parameters())
+    boundary = cd["Resources"]["FunctionBoundaryPolicy"]["Properties"]["PolicyDocument"]
+    documents = [
+        (role, document)
+        for role in cd_tests.ROLE_SERVICES
+        for document in cd_tests._policy_documents(cd, role)
+    ] + [("FunctionBoundaryPolicy", boundary)]
+    found: set[tuple[str, str, str]] = set()
+    for where, document in documents:
+        for statement in document["Statement"]:
+            if statement["Effect"] == "Allow":
+                resources = resolver.resolve(statement["Resource"])
+                found |= _wide(where, statement.get("Sid", ""), resources)
+    for name, statement in _app_statements(app):
+        for resource in cd_tests._as_list(statement["Resource"]):
+            if isinstance(resource, dict) and ({"Fn::GetAtt", "Ref"} & set(resource)):
+                continue  # one resource of the stack, never a wildcard
+            text = resource["Fn::Sub"] if isinstance(resource, dict) else resource
+            # Scoped by a resource of the stack (${ImagesBucket.Arn}/logos/*) or its name.
+            scoped = re.findall(r"\$\{([A-Za-z0-9]+)[.}]", text)
+            if statement["Effect"] == "Allow" and not set(scoped) & {*app["Resources"]}:
+                found |= _wide(name, "", text.replace("${AWS::StackName}", prod.APP_STACK))
+
+    assert found == EXPECTED_WIDE, (
+        'permissões de escopo amplo mudaram; revise "Nada além do prod no projeto":\n'
+        f"novas: {sorted(found - EXPECTED_WIDE)}\nsumiram: {sorted(EXPECTED_WIDE - found)}"
+    )
+    text = prod._flat(prod._subsection("Nada além do prod no projeto"))
+    assert "cria pools em `*`" in text
+    assert "`userpool/*`" in text and "`/apis/*`" in text
+
+
+# ------------------------------------------------------------------ temporary password
+def _doc(service: str, shape: str, member: str) -> str:
+    model = botocore.session.get_session().get_service_model(service)
+    return re.sub(r"<[^>]+>", "", model.shape_for(shape).members[member].documentation)
+
+
+def test_readme_prod_qa_temporary_password_lasts_the_cognito_default(app: dict[str, Any]) -> None:
+    pool = app["Resources"]["UserPool"]["Properties"]
+    text = prod._flat(prod._subsection("Depois do primeiro deploy do prod"))
+    (resend,) = [
+        tokens
+        for _, tokens in cli_tests._commands(prod._section())
+        if tokens[1:3] == ["cognito-idp", "admin-create-user"]
+    ]
+
+    assert "TemporaryPasswordValidityDays" not in pool.get("Policies", {}).get("PasswordPolicy", {})
+    assert "Defaults to 7." in _doc(
+        "cognito-idp", "PasswordPolicyType", "TemporaryPasswordValidityDays"
+    )
+    assert "vale 7 dias (o padrão do Cognito; o template não muda)" in text
+    assert "reset the temporary-password duration with a new temporary password" in _doc(
+        "cognito-idp", "AdminCreateUserRequest", "MessageAction"
+    )
+    assert prod._option(resend, "--message-action") == "RESEND"
+    # The pool signs in by e-mail, and the first examiner was created with AdminEmail.
+    assert pool["UsernameAttributes"] == ["email"]
+    assert app["Resources"]["FirstAdminUser"]["Properties"]["Username"] == {"Ref": "AdminEmail"}
+    assert prod._option(resend, "--username") == "<AdminEmail>"
+
+
+# ------------------------------------------------------------------ aws login
+# "aws login help" (AWS CLI 2.39.1): its own options and the global ones.
+LOGIN_OPTIONS = {"remote", "redirect-port"} | cli_tests.GLOBAL_OPTIONS
+FLAGS = {"remote", "debug", "no-verify-ssl", "no-paginate", "no-cli-pager", "no-sign-request"}
+
+
+def test_readme_prod_qa_login_takes_only_its_options() -> None:
+    """("login", None) in CUSTOM_COMMANDS skips the model checks for any "aws login ...":
+    a misspelt option or a sub-command would pass there."""
+    logins = [
+        tokens
+        for _, tokens in cli_tests._commands(cli_tests.README.read_text(encoding="utf-8"))
+        if tokens[1] == "login"
+    ]
+    problems = []
+    for tokens in logins:
+        rest = tokens[2:]
+        while rest:
+            option = rest.pop(0)
+            if not option.startswith("--") or option[2:] not in LOGIN_OPTIONS:
+                problems.append(f"{tokens}: {option}")
+            elif option[2:] not in FLAGS and (not rest or rest.pop(0).startswith("--")):
+                problems.append(f"{tokens}: {option} sem valor")
+
+    assert logins
+    assert not problems, problems
+    assert all(prod._option(tokens, "--profile") for tokens in logins)
+    assert {key for key in cli_tests.CUSTOM_COMMANDS if key[0] == "login"} == {("login", None)}
+
+
+def test_readme_prod_qa_user_pool_listing_reads_the_largest_page() -> None:
+    (listing,) = [
+        tokens
+        for _, tokens in cli_tests._commands(prod._section())
+        if tokens[1:3] == ["cognito-idp", "list-user-pools"]
+    ]
+    model = botocore.session.get_session().get_service_model("cognito-idp")
+    limit = model.operation_model("ListUserPools").input_shape.members["MaxResults"]
+
+    assert prod._option(listing, "--max-results") == str(limit.metadata["max"])
+
+
+def test_readme_prod_qa_free_quotas_of_a_second_project_stay_unchecked() -> None:
+    text = prod._flat(prod._subsection("Preparar o projeto do prod"))
+
+    assert "não foi conferido se as cotas grátis de lá valem de novo no projeto do prod" in text
+
+
+# ------------------------------------------------------------------ operational safety
+# Sentences a mutation run of the QA removed without any test failing. Each one keeps the
+# operator off the dev project, keeps the prod up, or keeps an id out of the repository.
+SAFETY = [
+    (
+        "Preparar o projeto do prod",
+        "(não anote o número em arquivo do repositório)",
+    ),
+    (
+        "Preparar o projeto do prod",
+        "Se for igual, o login entrou no projeto do dev: refaça-o antes de qualquer outro comando.",
+    ),
+    ("Criar a stack de CD do prod", "Não mude o `AdminEmail` do arquivo"),
+    ("Criar a stack de CD do prod", "só depois, conferido lá, para a `tomiyama-cd-prod`"),
+    ("Seções do dev que não valem no prod", "Com o prod no ar, não remova a `tomiyama-cd-prod`"),
+    (
+        "Nada além do prod no projeto",
+        "Uma stack `aws-sam-cli-managed-default` na lista é sinal de um `sam deploy` manual",
+    ),
+    (
+        "Deploys seguintes no prod",
+        "**A regra de ouro:** o commit já rodou na esteira do dev e foi conferido lá.",
+    ),
+    (
+        "Deploys seguintes no prod",
+        "Se o `UserPool` ou uma tabela aparecer com Replacement `True` ou `Conditional`, rejeite",
+    ),
+]
+
+
+SAFETY_IDS = [
+    "conta-fora-do-repo",
+    "login-no-dev",
+    "admin-email-fixo",
+    "cd-dev-antes",
+    "nao-remover-cd-prod",
+    "sam-cli-no-prod",
+    "regra-de-ouro",
+    "replacement",
+]
+
+
+@pytest.mark.parametrize(("title", "sentence"), SAFETY, ids=SAFETY_IDS)
+def test_readme_prod_qa_keeps_the_safety_sentences(title: str, sentence: str) -> None:
+    assert sentence in prod._flat(prod._subsection(title))
+
+
+def test_readme_prod_qa_first_run_names_the_boundary_arn_the_cd_stack_creates(
+    cd: dict[str, Any],
+) -> None:
+    """The approver compares the ARN in the change set with this text: the path /cd/ is
+    part of it (a mutation to policy/cd-tomiyama-prod-... kept every test green)."""
+    resolver = prod._cd_resolver(cd, prod._prod_parameters())
+    arn = resolver.ref("FunctionBoundaryPolicy").replace(cd_tests.ACCOUNT, "<conta do prod>")
+
+    assert arn == "arn:aws:iam::<conta do prod>:policy/cd/cd-tomiyama-prod-function-boundary"
+    assert f"`{arn}`" in prod._flat(prod._subsection("Primeira execução no prod"))
+
+
+# ------------------------------------------------------------------ the real AWS CLI
+AWS = shutil.which("aws")
+BASH = shutil.which("bash")
+NS = "http://cloudformation.amazonaws.com/doc/2010-05-15/"
+TABLES = [f"tomiyama-prod-T{index}-X1" for index in range(7)]
+OFF = TABLES[3]
+
+
+def _cfn(action: str, page: str) -> str:
+    if action == "ListStacks":
+        name, status, next_page = {
+            "1": ("tomiyama-cd-prod", "CREATE_COMPLETE", "2"),
+            "2": ("antiga", "DELETE_COMPLETE", "3"),
+            "3": ("tomiyama-prod", "UPDATE_COMPLETE", None),
+        }[page]
+        body = (
+            f"<StackSummaries><member><StackName>{name}</StackName><StackId>i</StackId>"
+            f"<StackStatus>{status}</StackStatus>"
+            "<CreationTime>2026-12-17T00:00:00Z</CreationTime></member></StackSummaries>"
+        )
+    else:  # ListStackResources: a table and a role, then no table, then six tables
+        items, next_page = {
+            "1": ([("T0", "AWS::DynamoDB::Table", TABLES[0]), ("R", "AWS::IAM::Role", "r")], "2"),
+            "2": ([("F", "AWS::Lambda::Function", "f")], "3"),
+            "3": ([(f"T{i}", "AWS::DynamoDB::Table", TABLES[i]) for i in range(1, 7)], None),
+        }[page]
+        body = (
+            "<StackResourceSummaries>"
+            + "".join(
+                f"<member><LogicalResourceId>{logical}</LogicalResourceId><ResourceType>{kind}"
+                f"</ResourceType><PhysicalResourceId>{physical}</PhysicalResourceId>"
+                "<ResourceStatus>CREATE_COMPLETE</ResourceStatus>"
+                "<LastUpdatedTimestamp>2026-12-17T00:00:00Z</LastUpdatedTimestamp></member>"
+                for logical, kind, physical in items
+            )
+            + "</StackResourceSummaries>"
+        )
+    body += f"<NextToken>{next_page}</NextToken>" if next_page else ""
+    return (
+        f'<{action}Response xmlns="{NS}"><{action}Result>{body}</{action}Result>'
+        f"<ResponseMetadata><RequestId>r</RequestId></ResponseMetadata></{action}Response>"
+    )
+
+
+class _FakeAws(BaseHTTPRequestHandler):
+    """CloudFormation, DynamoDB and API Gateway v2, in pages; logs each call."""
+
+    calls: list[str] = []
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+    def _send(self, data: str, kind: str) -> None:
+        raw = data.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        url = urlparse(self.path)
+        page = parse_qs(url.query).get("nextToken", ["1"])[0]
+        self.calls.append(f"GetApis {page}")
+        names, next_page = {"1": (["tomiyama-prod"], "2"), "2": ([], "3"), "3": (["outra"], None)}[
+            page
+        ]
+        body: dict[str, Any] = {
+            "items": [{"name": n, "apiId": n[:4], "protocolType": "HTTP"} for n in names]
+        }
+        if next_page:
+            body["nextToken"] = next_page
+        self._send(json.dumps(body), "application/json")
+
+    def do_POST(self) -> None:
+        raw = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        target = self.headers.get("X-Amz-Target", "")
+        if target.endswith(".ListUserPools"):
+            self.calls.append(f"ListUserPools {json.loads(raw)['MaxResults']}")
+            pools = [{"Name": "tomiyama-prod-users", "Id": "us-east-2_abc"}]
+            self._send(json.dumps({"UserPools": pools}), "application/x-amz-json-1.1")
+        elif target.endswith(".DescribeContinuousBackups"):
+            table = json.loads(raw)["TableName"]
+            self.calls.append(f"DescribeContinuousBackups {table}")
+            status = "DISABLED" if table == OFF else "ENABLED"
+            description = {"ContinuousBackupsStatus": "ENABLED"}
+            description["PointInTimeRecoveryDescription"] = {"PointInTimeRecoveryStatus": status}
+            body = {"ContinuousBackupsDescription": description}
+            self._send(json.dumps(body), "application/x-amz-json-1.0")
+        else:
+            form = parse_qs(raw)
+            action, page = form["Action"][0], form.get("NextToken", ["1"])[0]
+            self.calls.append(f"{action} {page} {form.get('StackName', [''])[0]}".strip())
+            self._send(_cfn(action, page), "text/xml")
+
+
+def _run_block(block: str, tmp_path: Path) -> tuple[str, list[str]]:
+    """Runs a bash block with the prod profile pointed at the local fake: the endpoint in
+    the profile and in AWS_ENDPOINT_URL, and an invalid HTTPS proxy for anything else."""
+    _FakeAws.calls = []
+    server = HTTPServer(("127.0.0.1", 0), _FakeAws)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    endpoint = f"http://127.0.0.1:{server.server_address[1]}"
+    (tmp_path / "config").write_text(
+        f"[profile {PROFILE}]\nregion = {REGION}\nendpoint_url = {endpoint}\n", encoding="utf-8"
+    )
+    (tmp_path / "credentials").write_text(
+        f"[{PROFILE}]\naws_access_key_id = AKIAFAKEFAKEFAKE\naws_secret_access_key = fake\n",
+        encoding="utf-8",
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AWS_")}
+    env.update(
+        AWS_CONFIG_FILE=str(tmp_path / "config"),
+        AWS_SHARED_CREDENTIALS_FILE=str(tmp_path / "credentials"),
+        AWS_ENDPOINT_URL=endpoint,
+        AWS_PAGER="",
+        AWS_EC2_METADATA_DISABLED="true",
+        HTTPS_PROXY="http://127.0.0.1:9",
+        HTTP_PROXY="http://127.0.0.1:9",
+        NO_PROXY="127.0.0.1,localhost",
+    )
+    try:
+        done = subprocess.run(
+            [BASH], input=block.encode(), capture_output=True, env=env, timeout=180, check=False
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert done.returncode == 0, done.stderr.decode(errors="replace")
+    assert not done.stderr, done.stderr.decode(errors="replace")
+    return done.stdout.decode(errors="replace").replace("\r", ""), list(_FakeAws.calls)
+
+
+needs_cli = pytest.mark.skipif(AWS is None or BASH is None, reason="sem a AWS CLI ou o bash")
+
+
+@needs_cli
+def test_readme_prod_qa_pitr_block_with_the_real_cli_and_three_pages(tmp_path: Path) -> None:
+    """With --output text the AWS CLI writes one line per page (an empty page writes
+    nothing): the loop still gets the 7 tables, and a table without PITR shows up."""
+    out, calls = _run_block(prod._pitr_block(), tmp_path)
+
+    assert out.splitlines() == [
+        f"{table}: {'DISABLED' if table == OFF else 'ENABLED'}" for table in TABLES
+    ]
+    assert calls[:3] == [f"ListStackResources {page} {prod.APP_STACK}" for page in "123"]
+    assert calls[3:] == [f"DescribeContinuousBackups {table}" for table in TABLES]
+
+
+@needs_cli
+def test_readme_prod_qa_project_listing_with_the_real_cli(tmp_path: Path) -> None:
+    blocks = re.findall(
+        r"```bash\n(.*?)```", prod._subsection("Nada além do prod no projeto"), flags=re.S
+    )
+    out, calls = _run_block(blocks[0], tmp_path)
+    lines = [line.strip() for line in out.splitlines()]
+
+    assert [line for line in lines if "tomiyama" in line and "|" in line] == [
+        "|  tomiyama-cd-prod |  CREATE_COMPLETE  |",
+        "|  tomiyama-prod    |  UPDATE_COMPLETE  |",
+    ]
+    assert "antiga" not in out  # DELETE_COMPLETE stays out
+    assert "tomiyama-prod-users\tus-east-2_abc" in lines
+    assert [line for line in lines if line in ("tomiyama-prod", "outra", "None")] == [
+        "tomiyama-prod",
+        "outra",
+    ]
+    # One call of ListUserPools, the largest page; every page of the other two.
+    assert calls == [
+        "ListStacks 1",
+        "ListStacks 2",
+        "ListStacks 3",
+        "ListUserPools 60",
+        "GetApis 1",
+        "GetApis 2",
+        "GetApis 3",
+    ]

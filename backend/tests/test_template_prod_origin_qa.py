@@ -93,10 +93,15 @@ def test_template_prod_origin_qa_pipeline_role_has_no_delete_stack() -> None:
     ]
 
 
+PROD_PROFILE = "tomiyama-prod"
+
+
 @origin.needs_bash
 def test_template_prod_origin_qa_block_calls_share_region_and_profile() -> None:
     """The read, the delete and the wait hit the same stack in the same account and
-    Region; the Region is the one of the read in "Depois da falha"."""
+    Region; the Region is the one of the read in "Depois da falha". Card #133: the prod
+    lives in an AWS project of its own, so the account is the prod's (profile
+    ``tomiyama-prod``); it was the dev profile ``tomiyama`` before."""
     (read,) = re.findall(
         r"`aws cloudformation describe-stacks --stack-name <stack> ([^`]+)`",
         origin._readme_section("CORS e Amplify"),
@@ -106,7 +111,7 @@ def test_template_prod_origin_qa_block_calls_share_region_and_profile() -> None:
     calls, _ = origin._run_delete_block(r"ROLLBACK_COMPLETE\n")
 
     assert len(calls) == 3
-    for option, expected in (("--region", region), ("--profile", "tomiyama")):
+    for option, expected in (("--region", region), ("--profile", PROD_PROFILE)):
         assert {call[call.index(option) + 1] for call in calls} == {expected}, option
 
 
