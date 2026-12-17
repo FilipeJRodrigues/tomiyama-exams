@@ -3,10 +3,13 @@
 ``AllowedPattern`` of ``AllowedOrigin`` takes ``http://localhost`` in every
 environment because dev needs it. The rule ``ProdAllowedOriginWithoutLocalhost``
 of ``infra/template.yaml`` refuses the local origins of the front when
-``Environment`` is ``prod``. CloudFormation checks rules when it creates the change
-set, so the rule stops ``sam deploy`` and the ``CreateChangeSet`` action of the CD
-pipeline. Rule functions compare whole items (no prefix, no regex), so the rule
-names each origin.
+``Environment`` is ``prod``. CloudFormation checks rules when it executes the change
+set, not when it builds it (tried on AWS, card #130): the change set is created, and
+the execution fails before any resource is created or changed. So ``sam deploy``
+fails in the execution, and the CD pipeline fails in its ``ExecuteChangeSet`` action,
+after the manual approval; a first deploy ends in ``ROLLBACK_COMPLETE`` and an update
+in ``UPDATE_ROLLBACK_COMPLETE``. Rule functions compare whole items (no prefix, no
+regex), so the rule names each origin.
 
 These tests evaluate the rule with a small evaluator of the rule functions it
 uses, on parameter values built as CloudFormation builds them (the override or the
@@ -15,10 +18,17 @@ uses, on parameter values built as CloudFormation builds them (the override or t
 value is invalid. cfn-lint checks only the shape of the rule functions (it takes a
 ``Ref`` to a missing parameter, or ``Fn::Contains`` over a ``String``), so the
 references are checked here too.
+
+The last tests lock the text of ``backend/README.md`` and of the comment above the
+rule on when the rule acts and what to do after it fails, and run the delete block of
+the README in bash with a fake ``aws`` (skipped where there is no bash): it deletes
+the stack only in ``ROLLBACK_COMPLETE``.
 """
 
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -134,8 +144,9 @@ def _holds(node: Any, values: dict[str, Any]) -> bool:
 
 
 def _refusals(template: dict[str, Any], **overrides: str) -> list[str]:
-    """The AssertDescription of every failed assertion, as CloudFormation reports a
-    change set with these parameters; empty when the rules pass."""
+    """The AssertDescription of every failed assertion, as CloudFormation reports it in
+    the stack events when it executes a change set with these parameters; empty when
+    the rules pass."""
     values = _parameters(template, {**BASE, **overrides})
     refused = []
     for body in template.get("Rules", {}).values():
@@ -283,7 +294,8 @@ def test_template_prod_origin_rule_survives_the_transforms(template: dict[str, A
 
 
 def _pipeline_overrides(environment: str, origins: str | None) -> dict[str, str]:
-    """The parameters the CreateChangeSet action of the CD stack passes the app."""
+    """The parameters the CHANGE_SET_REPLACE action (CreateChangeSet) of the CD stack
+    passes the app. The rule checks them later, in the ExecuteChangeSet action."""
     cd = cd_tests._load(CD_TEMPLATE)
     resolver = cd_tests.Resolver(cd)
     resolver.values["Environment"] = environment
@@ -303,8 +315,10 @@ def _pipeline_overrides(environment: str, origins: str | None) -> dict[str, str]
 def test_template_prod_origin_pipeline_change_set_hits_the_rule(
     template: dict[str, Any], rule: dict[str, Any]
 ) -> None:
-    """The CD stack passes Environment and AllowedOrigin (a String there) to the app,
-    whose rule refuses the change set; its Default is also http://localhost:5173."""
+    """The CD stack passes Environment and AllowedOrigin (a String there) to the app;
+    its Default is also http://localhost:5173. The change set is created and the
+    approval happens; the rule of the app fails the ExecuteChangeSet action, before any
+    resource is created or changed."""
     message = rule["Assertions"][0]["AssertDescription"]
 
     prod_default = _pipeline_overrides("prod", None)
@@ -326,3 +340,193 @@ def test_template_prod_origin_readme_names_the_barred_origins(barred: list[str])
     for origin in barred:
         assert f"`{origin}`" in section, origin
     assert "padrão" in section and "falha" in section
+
+
+# ------------------------------------------------------------------ when the rule acts
+def _readme_section(title: str) -> str:
+    text = README.read_text(encoding="utf-8")
+    return text.split(f"\n### {title}\n", 1)[1].split("\n### ", 1)[0]
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _paragraphs(text: str) -> list[str]:
+    return [paragraph for paragraph in re.split(r"\n\s*\n", text) if paragraph.strip()]
+
+
+def _sentences(paragraph: str) -> list[str]:
+    """Split at a stop, a semicolon or a colon followed by a space, so a file name
+    (vite.config.ts) or a domain (main.<appid>.amplifyapp.com) stays whole."""
+    return re.split(r"(?<=[.;:])\s", _flat(paragraph))
+
+
+def test_template_prod_origin_readme_says_the_rule_fails_the_execution() -> None:
+    """Tried on AWS (card #130): creating the change set never fails on the rule, the
+    execution does, before any resource is created or changed. In the pipeline that is
+    the ExecuteChangeSet action, after the manual approval."""
+    section = _flat(_readme_section("CORS e Amplify"))
+
+    assert "avalia as regras ao executar o change set" in section
+    assert re.search(r"\bexecução falha antes de criar ou mudar qualquer recurso\b", section)
+    assert "Parameter validation failed: assertion error:" in section
+    assert "`ExecuteChangeSet`, depois da aprovação" in section
+
+
+def test_template_prod_origin_readme_says_what_to_do_after_the_failure() -> None:
+    """A first deploy ends in ROLLBACK_COMPLETE, empty, and a new change set is refused
+    until the stack is deleted. An update ends in UPDATE_ROLLBACK_COMPLETE, on the
+    previous version: the prod with data, never to delete."""
+    section = _flat(_readme_section("CORS e Amplify"))
+
+    assert re.search(r"(?<!UPDATE_)ROLLBACK_COMPLETE`, no primeiro deploy", section)
+    assert "is in ROLLBACK_COMPLETE state and can not be updated" in section
+    assert "`UPDATE_ROLLBACK_COMPLETE`, numa atualização" in section
+    assert "só apague a stack se o status for `ROLLBACK_COMPLETE`" in section
+    assert re.search(r"Nunca apague uma stack em `UPDATE_ROLLBACK_COMPLETE`", section)
+
+
+def test_template_prod_origin_readme_has_the_approver_read_the_origins() -> None:
+    """The rule acts only after the approval, so the approver reads AllowedOrigin in the
+    change set of the pipeline, and the approval step of the runbook points there."""
+    section = _readme_section("CORS e Amplify")
+    reads = [
+        command
+        for command in re.findall(r"`(aws cloudformation describe-change-set [^`]+)`", section)
+        if "--change-set-name codepipeline-changeset" in command
+        and "Parameters[?ParameterKey=='AllowedOrigin'].ParameterValue" in command
+    ]
+    (tip,) = [
+        paragraph
+        for paragraph in _paragraphs(_readme_section("Rodar escolhendo o commit"))
+        if "confira também o `AllowedOrigin`" in paragraph
+    ]
+
+    assert reads
+    assert "depois da aprovação" in tip
+    assert '"CORS e Amplify"' in tip
+
+
+def test_template_prod_origin_readme_never_says_the_change_set_creation_fails() -> None:
+    """The old text said the rule refused the change set and failed the CreateChangeSet
+    action before the approval. Wherever the README talks about localhost, a sentence
+    that names CreateChangeSet does not say it fails or refuses."""
+    text = README.read_text(encoding="utf-8")
+    flat = _flat(text)
+
+    for wrong in (
+        "recusa o change set",
+        "change set é recusado",
+        "`CreateChangeSet` falha antes da aprovação",
+        "falha na ação `CreateChangeSet`",
+    ):
+        assert wrong not in flat, wrong
+    checked = 0
+    for paragraph in _paragraphs(text):
+        if "localhost" not in paragraph:
+            continue
+        for sentence in _sentences(paragraph):
+            if "CreateChangeSet" in sentence:
+                checked += 1
+                assert not re.search(r"\bfalh|\brecus", sentence), sentence
+    assert checked  # the sentence that says the CreateChangeSet action passes
+
+
+def test_template_prod_origin_template_comment_says_the_rule_fails_the_execution() -> None:
+    """YAML drops comments, so the comment above the rule is read from the file."""
+    lines = TEMPLATE.read_text(encoding="utf-8").splitlines()
+    end = lines.index(f"  {RULE}:")
+    start = end
+    while lines[start - 1].strip().startswith("#"):
+        start -= 1
+    comment = _flat(" ".join(line.strip().lstrip("#") for line in lines[start:end]))
+
+    assert "#130" in comment
+    assert "executes the change set" in comment
+    assert "ExecuteChangeSet action, after the manual approval" in comment
+    assert "ROLLBACK_COMPLETE" in comment and "UPDATE_ROLLBACK_COMPLETE" in comment
+    assert "creates the change set" not in comment
+    assert "CreateChangeSet" not in comment
+
+
+# ------------------------------------------------------------------ the delete block
+BASH = shutil.which("bash")
+needs_bash = pytest.mark.skipif(BASH is None, reason="sem bash")
+STACK_PLACEHOLDER = "<stack do app no prod>"
+NOT_DELETED = "nada foi apagado"
+# Logs each call (arguments split by \037, calls by \036) on stderr. describe-stacks
+# answers the status of the case (escapes such as \r\n read by printf %b) or, with
+# FAKE_FAIL, fails as the AWS CLI does: nothing on stdout, exit code 254.
+FAKE_AWS = r"""
+aws() {
+  printf '%s\037' "$@" >&2; printf '\036' >&2
+  case "$1 $2" in
+    "cloudformation describe-stacks")
+      if [ -n "$FAKE_FAIL" ]; then return 254; fi
+      printf '%b' "$FAKE_STATUS" ;;
+  esac
+}
+"""
+
+
+def _delete_block() -> str:
+    blocks = re.findall(r"```bash\n(.*?)```", _readme_section("CORS e Amplify"), flags=re.S)
+    (block,) = [block for block in blocks if "delete-stack" in block]
+    return block
+
+
+def _run_delete_block(status: str, *, fail: bool = False) -> tuple[list[list[str]], str]:
+    assert "'" not in status
+    flag = "1" if fail else ""
+    script = f"{FAKE_AWS}FAKE_STATUS='{status}'\nFAKE_FAIL='{flag}'\n{_delete_block()}\n"
+    done = subprocess.run([BASH], input=script.encode(), capture_output=True, check=False)
+    assert done.returncode == 0, done.stderr.decode(errors="replace")
+    calls = [call.split("\x1f")[:-1] for call in done.stderr.decode().split("\x1e") if call]
+    return calls, done.stdout.decode(errors="replace")
+
+
+@needs_bash
+@pytest.mark.parametrize("status", [r"ROLLBACK_COMPLETE\n", r"ROLLBACK_COMPLETE\r\n"])
+def test_template_prod_origin_readme_block_deletes_a_failed_first_deploy(status: str) -> None:
+    calls, out = _run_delete_block(status)
+
+    assert [call[:3] for call in calls] == [
+        ["cloudformation", "describe-stacks", "--stack-name"],
+        ["cloudformation", "delete-stack", "--stack-name"],
+        ["cloudformation", "wait", "stack-delete-complete"],
+    ]
+    assert {call[call.index("--stack-name") + 1] for call in calls} == {STACK_PLACEHOLDER}
+    assert NOT_DELETED not in out
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "status",
+    [
+        r"UPDATE_ROLLBACK_COMPLETE\n",
+        r"UPDATE_ROLLBACK_COMPLETE\r\n",
+        r"UPDATE_COMPLETE\n",
+        r"CREATE_COMPLETE\n",
+        r"ROLLBACK_IN_PROGRESS\n",
+        r"ROLLBACK_FAILED\n",
+        r"UPDATE_ROLLBACK_FAILED\n",
+        r"None\n",
+        r"\r\n",
+        "",
+    ],
+)
+def test_template_prod_origin_readme_block_never_deletes_another_status(status: str) -> None:
+    """UPDATE_ROLLBACK_COMPLETE is the prod on the previous version, with its data."""
+    calls, out = _run_delete_block(status)
+
+    assert [call[:2] for call in calls] == [["cloudformation", "describe-stacks"]]
+    assert NOT_DELETED in out
+
+
+@needs_bash
+def test_template_prod_origin_readme_block_never_deletes_when_the_read_fails() -> None:
+    calls, out = _run_delete_block(r"ROLLBACK_COMPLETE\n", fail=True)
+
+    assert [call[:2] for call in calls] == [["cloudformation", "describe-stacks"]]
+    assert NOT_DELETED in out

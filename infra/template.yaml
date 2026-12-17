@@ -54,10 +54,16 @@ Parameters:
 Rules:
   # No local front in the prod CORS (#130). AllowedPattern takes http://localhost
   # in every environment because dev needs it; in prod it is the dev line copied
-  # by mistake. CloudFormation checks rules when it creates the change set, so
-  # this stops "sam deploy" and the CreateChangeSet action of the CD pipeline
-  # before anything changes. Rule functions compare whole items only (no prefix
-  # or regex), so the list names the local origins this project uses:
+  # by mistake. CloudFormation checks rules when it executes the change set, not
+  # when it builds it (tried on AWS, #130): the change set is created, and the
+  # execution fails ("Parameter validation failed: assertion error: ...") before
+  # anything is created or changed. So "sam deploy" fails in the execution, and
+  # the CD pipeline fails in its ExecuteChangeSet action, after the manual
+  # approval. A first deploy ends in ROLLBACK_COMPLETE (empty, delete it before
+  # the next one), an update in UPDATE_ROLLBACK_COMPLETE (the previous version;
+  # fix AllowedOrigin and deploy again): see "CORS e Amplify" in
+  # backend/README.md. Rule functions compare whole items only (no prefix or
+  # regex), so the list names the local origins this project uses:
   #   http://localhost:5173  Vite dev server (frontend/vite.config.ts, strictPort)
   #                          and the dev example of backend/README.md;
   #   http://localhost:4173  "npm run preview" (frontend/package.json), Vite's

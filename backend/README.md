@@ -36,7 +36,7 @@ Precisa do [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-mode
 | Parâmetro | Padrão | Uso |
 | --- | --- | --- |
 | `AdminEmail` | (obrigatório) | Primeiro examinador; recebe a senha temporária e os alertas do Budgets. |
-| `AllowedOrigin` | `http://localhost:5173` | Lista de origens liberadas no CORS, separadas por vírgula. No prod, o template recusa `http://localhost` (sem porta, `:5173` e `:4173`), e por isso um deploy do prod sem este parâmetro falha; veja "CORS e Amplify" abaixo. |
+| `AllowedOrigin` | `http://localhost:5173` | Lista de origens liberadas no CORS, separadas por vírgula. No prod, o template recusa `http://localhost` (sem porta, `:5173` e `:4173`), e por isso um deploy do prod que fique com o padrão falha, na execução do change set; veja "CORS e Amplify" abaixo. |
 | `BudgetLimitUsd` | `1` | Limite mensal (US$) do alerta do AWS Budgets: e-mail ao passar de 80% do real e de 100% da previsão. |
 | `Environment` | `dev` | `dev` ou `prod`; veja a tabela abaixo. |
 | `FunctionPermissionsBoundary` | (vazio) | ARN do limite de permissões (permissions boundary) dos papéis das funções. A esteira passa o da stack de CD; vazio, os papéis ficam sem limite, como num deploy manual sem a esteira. Veja "Limite de permissões dos papéis das funções" (card #179). |
@@ -74,13 +74,39 @@ Todas as funções escrevem no log group `/aws/lambda/<stack>`, um stream por fu
 
 O `<appid>` aparece no console do Amplify depois de criar o app. Na linha de comando, acrescente o par ao `--parameter-overrides`; no `samconfig.toml`, veja a linha comentada em `infra/samconfig.example.toml` (as aspas internas vão escapadas, `\"`). Sem o parâmetro, vale só `http://localhost:5173` (no prod, o deploy falha; veja abaixo); numa stack que já existe, o `sam deploy` reaproveita o valor anterior.
 
-**No prod, nada de `localhost` (card #130).** Com `Environment` `prod`, a regra `ProdAllowedOriginWithoutLocalhost` do template (seção `Rules`) recusa o change set se a lista tiver alguma destas origens, sozinha ou junto do domínio do Amplify:
+**No prod, nada de `localhost` (card #130).** Com `Environment` `prod`, a regra `ProdAllowedOriginWithoutLocalhost` do template (seção `Rules`) barra o deploy se a lista tiver alguma destas origens, sozinha ou junto do domínio do Amplify:
 
 - `http://localhost`, sem porta;
 - `http://localhost:5173`, o `npm run dev` do front (porta fixa no `frontend/vite.config.ts`);
 - `http://localhost:4173`, o `npm run preview` (porta padrão do Vite).
 
-O erro diz "No prod, o AllowedOrigin não pode ter http://localhost…" e vale para o `sam deploy` e para a esteira (a ação `CreateChangeSet` falha antes da aprovação): o change set é recusado antes de criar ou mudar qualquer recurso. Como o padrão do parâmetro é `http://localhost:5173`, **um deploy do prod sem o `AllowedOrigin` falha**, de propósito: passe só o domínio do Amplify. As regras do CloudFormation comparam o item inteiro, sem prefixo nem expressão regular, então outra porta de `localhost` ainda passa; confira a lista antes do deploy do prod. No dev nada muda.
+Como o padrão do parâmetro é `http://localhost:5173`, **um deploy do prod sem o `AllowedOrigin` falha**, de propósito: passe só o domínio do Amplify. As regras do CloudFormation comparam o item inteiro, sem prefixo nem expressão regular, então outra porta de `localhost` ainda passa; confira a lista antes do deploy do prod. No dev nada muda.
+
+**Quando a regra age.** O CloudFormation avalia as regras ao executar o change set, e não ao criá-lo (provas na AWS, card #130). O change set é criado normalmente (`CREATE_COMPLETE`), e a execução falha antes de criar ou mudar qualquer recurso. O motivo fica nos eventos da stack: "Parameter validation failed: assertion error: No prod, o AllowedOrigin não pode ter http://localhost…". No `sam deploy`, o erro aparece na execução, depois de o change set ser criado (e confirmado, com `confirm_changeset`). Na esteira, a ação `CreateChangeSet` passa, e a aprovação manual acontece. Quem falha é a ação `ExecuteChangeSet`, depois da aprovação. Para ler os eventos pela CLI: `aws cloudformation describe-stack-events --stack-name <stack> --region us-east-2 --profile tomiyama --max-items 10 --output table --query "StackEvents[].[Timestamp,ResourceStatus,ResourceStatusReason]"`.
+
+**Conferir antes de aprovar.** Como a regra só age depois da aprovação, confira o `AllowedOrigin` nos parâmetros do change set antes de aprovar uma execução do prod: na página do change set, no console, ou com `aws cloudformation describe-change-set --stack-name <stack> --change-set-name codepipeline-changeset --region us-east-2 --profile tomiyama --query "Parameters[?ParameterKey=='AllowedOrigin'].ParameterValue" --output text`. Tem de vir só o domínio do Amplify. Se vier `localhost`, rejeite e corrija o `AllowedOrigin` da stack de CD (passo 4 de "Criar a stack de CD").
+
+**Depois da falha.** O que fazer depende do status em que a stack do app ficou (`aws cloudformation describe-stacks --stack-name <stack> --region us-east-2 --profile tomiyama --query "Stacks[0].StackStatus" --output text`):
+
+- **`UPDATE_ROLLBACK_COMPLETE`, numa atualização de uma stack que já existia:** a stack continua na versão anterior, com os mesmos parâmetros, e nenhum recurso foi mexido. Basta corrigir o `AllowedOrigin` e rodar de novo: no `sam deploy`, no `--parameter-overrides` ou no `samconfig.toml`; na esteira, no arquivo de parâmetros da stack de CD, com o change set `atualizar` do passo 4 de "Criar a stack de CD", e depois uma nova execução.
+- **`ROLLBACK_COMPLETE`, no primeiro deploy (a stack ainda não existia):** a stack ficou vazia. A regra falha antes de criar qualquer recurso, então não sobra pool, tabela nem bucket retido; o caso de "Se o primeiro deploy prod falhar", em "Pool do Cognito no prod", é o de uma falha depois de os recursos serem criados. Uma stack nesse status não aceita change set novo (`Stack ... is in ROLLBACK_COMPLETE state and can not be updated`), então apague-a antes de rodar de novo. O papel do pipeline não tem `DeleteStack`: quem apaga é o operador, com a própria credencial, pelo bloco abaixo. Depois, corrija o `AllowedOrigin` como no item anterior e rode de novo.
+
+**Atenção: só apague a stack se o status for `ROLLBACK_COMPLETE`, o do primeiro deploy que falhou. Nunca apague uma stack em `UPDATE_ROLLBACK_COMPLETE`**: ela é o prod no ar, com os dados. Apagá-la tira a API do ar e deixa as tabelas, o bucket de imagens e o pool do Cognito retidos, fora de qualquer stack (veja "Se a stack prod for apagada", em "Pool do Cognito no prod"). O bloco lê o status e só apaga com `ROLLBACK_COMPLETE`; com qualquer outro, ou se a leitura falhar, não apaga nada e diz por quê. Troque `<stack do app no prod>` pelo nome da stack. A linha que tira o `\r` garante a comparação mesmo que a saída da AWS CLI do Windows traga `\r\n` (veja o passo 3 de "Implantar o limite de permissões").
+
+```bash
+STACK="<stack do app no prod>"
+STATUS=$(
+  aws cloudformation describe-stacks --stack-name "$STACK" --region us-east-2 --profile tomiyama \
+    --query "Stacks[0].StackStatus" --output text
+)
+STATUS=${STATUS//$'\r'/}
+if [ "$STATUS" = "ROLLBACK_COMPLETE" ]; then
+  aws cloudformation delete-stack --stack-name "$STACK" --region us-east-2 --profile tomiyama
+  aws cloudformation wait stack-delete-complete --stack-name "$STACK" --region us-east-2 --profile tomiyama
+else
+  echo "A stack $STACK está em '$STATUS', não em ROLLBACK_COMPLETE: nada foi apagado."
+fi
+```
 
 ### Deploy do dev
 
@@ -238,7 +264,7 @@ Nome sugerido: `tomiyama-cd-dev`. Ele **não pode** começar com `tomiyama-dev-`
 
    `AdminEmail` é `NoEcho` na stack de CD, mas o valor fica visível na definição do pipeline (o `ParameterOverrides` da ação), para quem tem acesso à conta.
 
-   Numa stack de CD do prod (`Environment` `prod`), o `AllowedOrigin` leva só o domínio do Amplify. A stack de CD não confere as origens (o `AllowedOrigin` dela é um texto só, e as regras do CloudFormation não separam por vírgula), e o padrão dela também é `http://localhost:5173`: com `localhost`, ou sem o parâmetro, a stack de CD é criada, mas cada execução falha na ação `CreateChangeSet`, com a mensagem da regra do template do app (veja "CORS e Amplify").
+   Numa stack de CD do prod (`Environment` `prod`), o `AllowedOrigin` leva só o domínio do Amplify. A stack de CD não confere as origens (o `AllowedOrigin` dela é um texto só, e as regras do CloudFormation não separam por vírgula), e o padrão dela também é `http://localhost:5173`: com `localhost`, ou sem o parâmetro, a stack de CD é criada, mas cada execução da esteira falha ao executar o change set (ação `ExecuteChangeSet`), depois da aprovação manual, com a mensagem da regra do template do app nos eventos da stack do app. A criação do change set passa sem aviso. Veja em "CORS e Amplify" o que conferir antes de aprovar e o que fazer depois da falha: no primeiro deploy, a stack do app fica em `ROLLBACK_COMPLETE` e precisa ser apagada; numa atualização, fica em `UPDATE_ROLLBACK_COMPLETE`, e basta corrigir o parâmetro.
 
    O `ParameterOverrides` cabe no limite do CodePipeline (1.000 caracteres por valor de configuração e 1 KB no JSON) porque a stack de CD aceita `AdminEmail` com até 254 caracteres, `AllowedOrigin` com até 500, só com minúsculas, números e `: / . , -`, e `BudgetLimitUsd` com até 10 (até 7 dígitos inteiros e 2 casas decimais, separadas por ponto, como `12.5`; sem sinal nem notação científica). O JSON leva também o ARN do limite dos papéis das funções (`FunctionPermissionsBoundary`, até 89 caracteres; card #179), e por isso o `AllowedOrigin` caiu de 600 para 500. A conta está no comentário do `AllowedOrigin`, em `infra/cd-pipeline.yaml`. Duas origens (localhost e Amplify) ocupam cerca de 66.
 
@@ -336,6 +362,8 @@ aws cloudformation describe-change-set --stack-name tomiyama-dev --change-set-na
   --region us-east-2 --profile tomiyama \
   --query "Changes[].ResourceChange.[Action,LogicalResourceId,Replacement]" --output table
 ```
+
+**No prod, confira também o `AllowedOrigin`.** A regra que recusa `localhost` no prod só age na execução do change set, depois da aprovação, e a criação do change set passa sem aviso. Antes de aprovar, confira o valor dele no change set (veja "Conferir antes de aprovar", em "CORS e Amplify").
 
 **Confira as mudanças de IAM.** Com o limite de permissões nos papéis das funções (card #179), uma política ampla no papel de uma função não passa do limite, e a revisão do PR e a do change set deixaram de ser a única proteção da esteira. Elas continuam sendo a proteção dos dados do app, que o limite deixa as funções alcançar (veja "O que continua aberto", em "Limite de permissões dos papéis das funções"). Antes de aprovar, procure no change set os recursos `AWS::IAM::Role` (os papéis das funções, que o SAM gera com o nome `<Função>Role`) com Action `Modify` ou `Add`, e qualquer outro recurso `AWS::IAM::*`. Num papel com `Modify`, os detalhes dizem que propriedade mudou: `Policies` (as políticas inline, inclusive as que o SAM gera dos templates de política, como `DynamoDBReadPolicy`) ou `ManagedPolicyArns` (as políticas gerenciadas). O change set também mostra o antes e o depois de cada propriedade que muda, inclusive o texto das políticas. No console, na página do change set, a seção **Changes** tem uma linha por recurso; na coluna **Property-level changes** da linha do papel, escolha **View details**. Abre a página de mudanças por propriedade do recurso, com a tabela **Property-level changes** (**Path**, **Change type**, **Before value** e **After value** de cada propriedade afetada) e as visões **Before** e **After** da configuração do recurso no template; marque uma linha da tabela para destacá-la nas duas visões ([ver um change set](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-view.html)). Pela CLI, o `describe-change-set` com `--include-property-values` (primeiro comando abaixo) traz, em cada `Details[].Target`, o caminho da propriedade (`Path`), o `BeforeValue` e o `AfterValue`, e, em cada recurso, o `BeforeContext` e o `AfterContext`: o recurso antes e depois da mudança, num texto JSON. Um papel com `Add` não tem detalhes por propriedade: leia o `AfterContext` dele. Valores grandes podem vir truncados, então a leitura completa é o template processado do change set (segundo comando, nos recursos `AWS::IAM::Role`) ou o diff do `infra/template.yaml` no PR.
 
