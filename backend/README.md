@@ -59,7 +59,7 @@ As capacidades de cada tabela e GSI ficam no mapping `DevCapacity` do template; 
 
 - **Proteção contra exclusão.** No prod o pool tem `DeletionProtection: ACTIVE`: nem o Console nem a CLI apagam o pool enquanto ela estiver ligada.
 - **`Retain` não impede substituição.** Mudar uma propriedade que o Cognito não altera num pool existente faz o update falhar, sem criar outro pool. A troca de pool acontece se o id lógico (`UserPool`) ou o tipo do recurso mudar, ou se a AWS passar a tratar alguma propriedade como fixa: o CloudFormation cria outro pool e passa a stack (e o front, pelos `Outputs`) para ele; o antigo fica retido, mas sem uso. Antes de aprovar um deploy no prod (só pela esteira; veja "Deploy do prod"), confira no change set se o `UserPool` aparece com `Replacement` `True` (ou `Conditional`); se aparecer, rejeite. Uma proteção a mais, não implementada, é uma stack policy no prod que negue `Update:Replace` no recurso `UserPool` (`aws cloudformation set-stack-policy`).
-- **Se o primeiro deploy prod falhar,** o rollback também respeita o `Retain`: sobram o pool (com `DeletionProtection` ligada), os grupos e o examinador inicial, que já recebeu a senha temporária. Antes de tentar de novo, desligue a proteção (`aws cognito-idp update-user-pool --user-pool-id <id> --deletion-protection INACTIVE`) e apague o pool órfão. As tabelas e o bucket retidos pedem o mesmo cuidado: apague-os antes do novo deploy.
+- **Se o primeiro deploy prod falhar,** o rollback também respeita o `Retain`: sobram o pool (com `DeletionProtection` ligada), os grupos e o examinador inicial, que já recebeu a senha temporária. Antes de tentar de novo, desligue a proteção (`aws cognito-idp update-user-pool --user-pool-id <id> --deletion-protection INACTIVE --region us-east-2 --profile tomiyama-prod`) e apague o pool órfão. As tabelas e o bucket retidos pedem o mesmo cuidado: apague-os antes do novo deploy.
 - **Não troque o `AdminEmail` no prod depois do primeiro deploy.** O `Username` e os `UserAttributes` do `FirstAdminUser`, e o `Username` dos vínculos, só são definidos na criação: trocar o `AdminEmail` substitui esses três recursos, e com `Retain` o examinador antigo continua no pool e nos grupos. No prod, examinadores e masters se gerenciam pelo Console ou pela CLI.
 - **Se a stack prod for apagada,** o pool fica órfão: o gatilho PostConfirmation aponta para uma função que deixou de existir, e novos cadastros falham na confirmação. Para voltar, importe na stack nova (resource import) o pool, os grupos, o examinador inicial e os vínculos, em vez de criá-los de novo.
 
@@ -82,15 +82,15 @@ O `<appid>` aparece no console do Amplify depois de criar o app. Na linha de com
 
 Como o padrão do parâmetro é `http://localhost:5173`, **um deploy do prod sem o `AllowedOrigin` falha**, de propósito: passe só o domínio do Amplify. As regras do CloudFormation comparam o item inteiro, sem prefixo nem expressão regular, então outra porta de `localhost` ainda passa; confira a lista antes do deploy do prod. No dev nada muda.
 
-**Perfil da CLI no prod.** O prod fica num projeto da AWS só dele, com o perfil `tomiyama-prod` (veja "Deploy do prod"). Os comandos abaixo trazem `--profile tomiyama`, o perfil do dev: no prod, troque o perfil em cada um, inclusive nas três chamadas do bloco de exclusão. Com o perfil do dev, a stack do prod não é achada, a leitura do status falha e o bloco não apaga nada.
+**Perfil da CLI no prod.** Os comandos abaixo servem só ao prod e já trazem o perfil dele, `tomiyama-prod`, e a região us-east-2: o prod fica num projeto da AWS só dele (veja "Deploy do prod").
 
-**Quando a regra age.** O CloudFormation avalia as regras ao executar o change set, e não ao criá-lo (provas na AWS, card #130). O change set é criado normalmente (`CREATE_COMPLETE`), e a execução falha antes de criar ou mudar qualquer recurso. O motivo fica nos eventos da stack: "Parameter validation failed: assertion error: No prod, o AllowedOrigin não pode ter http://localhost…". No `sam deploy`, o erro aparece na execução, depois de o change set ser criado (e confirmado, com `confirm_changeset`). Na esteira, a ação `CreateChangeSet` passa, e a aprovação manual acontece. Quem falha é a ação `ExecuteChangeSet`, depois da aprovação. Para ler os eventos pela CLI: `aws cloudformation describe-stack-events --stack-name <stack> --region us-east-2 --profile tomiyama --max-items 10 --output table --query "StackEvents[].[Timestamp,ResourceStatus,ResourceStatusReason]"`.
+**Quando a regra age.** O CloudFormation avalia as regras ao executar o change set, e não ao criá-lo (provas na AWS, card #130). O change set é criado normalmente (`CREATE_COMPLETE`), e a execução falha antes de criar ou mudar qualquer recurso. O motivo fica nos eventos da stack: "Parameter validation failed: assertion error: No prod, o AllowedOrigin não pode ter http://localhost…". No `sam deploy`, o erro aparece na execução, depois de o change set ser criado (e confirmado, com `confirm_changeset`). Na esteira, a ação `CreateChangeSet` passa, e a aprovação manual acontece. Quem falha é a ação `ExecuteChangeSet`, depois da aprovação. Para ler os eventos pela CLI: `aws cloudformation describe-stack-events --stack-name <stack> --region us-east-2 --profile tomiyama-prod --max-items 10 --output table --query "StackEvents[].[Timestamp,ResourceStatus,ResourceStatusReason]"`.
 
-**Conferir antes de aprovar.** Como a regra só age depois da aprovação, confira o `AllowedOrigin` nos parâmetros do change set antes de aprovar uma execução do prod: na página do change set, no console, ou com `aws cloudformation describe-change-set --stack-name <stack> --change-set-name codepipeline-changeset --region us-east-2 --profile tomiyama --no-paginate --query "Parameters[?ParameterKey=='AllowedOrigin'].ParameterValue" --output text`. Tem de vir só o domínio do Amplify. O `--no-paginate` faz uma chamada só, e os `Parameters` vêm inteiros nela. Sem ele, num change set grande, como os do app (cada commit muda o código de todas as funções), a AWS CLI pede as mudanças em várias páginas e, com `--output text`, escreve cada página à parte, só com os `Parameters` na primeira: cada página seguinte imprimiria `None` depois da origem. Se vier `localhost`, rejeite e corrija o `AllowedOrigin` da stack de CD (passo 4 de "Criar a stack de CD").
+**Conferir antes de aprovar.** Como a regra só age depois da aprovação, confira o `AllowedOrigin` nos parâmetros do change set antes de aprovar uma execução do prod: na página do change set, no console, ou com `aws cloudformation describe-change-set --stack-name <stack> --change-set-name codepipeline-changeset --region us-east-2 --profile tomiyama-prod --no-paginate --query "Parameters[?ParameterKey=='AllowedOrigin'].ParameterValue" --output text`. Tem de vir só o domínio do Amplify. O `--no-paginate` faz uma chamada só, e os `Parameters` vêm inteiros nela. Sem ele, num change set grande, como os do app (cada commit muda o código de todas as funções), a AWS CLI pede as mudanças em várias páginas e, com `--output text`, escreve cada página à parte, só com os `Parameters` na primeira: cada página seguinte imprimiria `None` depois da origem. Se vier `localhost`, rejeite e corrija o `AllowedOrigin` da stack de CD do prod (veja "Atualizar a stack de CD do prod").
 
-**Depois da falha.** O que fazer depende do status em que a stack do app ficou (`aws cloudformation describe-stacks --stack-name <stack> --region us-east-2 --profile tomiyama --query "Stacks[0].StackStatus" --output text`):
+**Depois da falha.** O que fazer depende do status em que a stack do app ficou (`aws cloudformation describe-stacks --stack-name <stack> --region us-east-2 --profile tomiyama-prod --query "Stacks[0].StackStatus" --output text`):
 
-- **`UPDATE_ROLLBACK_COMPLETE`, numa atualização de uma stack que já existia:** a stack continua na versão anterior, com os mesmos parâmetros, e nenhum recurso foi mexido. Basta corrigir o `AllowedOrigin` e rodar de novo: no `sam deploy`, no `--parameter-overrides` ou no `samconfig.toml`; na esteira, no arquivo de parâmetros da stack de CD, com o change set `atualizar` do passo 4 de "Criar a stack de CD", e depois uma nova execução.
+- **`UPDATE_ROLLBACK_COMPLETE`, numa atualização de uma stack que já existia:** a stack continua na versão anterior, com os mesmos parâmetros, e nenhum recurso foi mexido. Basta corrigir o `AllowedOrigin` no arquivo de parâmetros da stack de CD do prod, aplicá-lo com o change set `atualizar` (veja "Atualizar a stack de CD do prod") e rodar a esteira de novo.
 - **`ROLLBACK_COMPLETE`, no primeiro deploy (a stack ainda não existia):** a stack ficou vazia. A regra falha antes de criar qualquer recurso, então não sobra pool, tabela nem bucket retido; o caso de "Se o primeiro deploy prod falhar", em "Pool do Cognito no prod", é o de uma falha depois de os recursos serem criados. Uma stack nesse status não aceita change set novo (`Stack ... is in ROLLBACK_COMPLETE state and can not be updated`), então apague-a antes de rodar de novo. O papel do pipeline não tem `DeleteStack`: quem apaga é o operador, com a própria credencial, pelo bloco abaixo. Depois, corrija o `AllowedOrigin` como no item anterior e rode de novo.
 
 **Atenção: só apague a stack se o status for `ROLLBACK_COMPLETE`, o do primeiro deploy que falhou. Nunca apague uma stack em `UPDATE_ROLLBACK_COMPLETE`**: ela é o prod no ar, com os dados. Apagá-la tira a API do ar e deixa as tabelas, o bucket de imagens e o pool do Cognito retidos, fora de qualquer stack (veja "Se a stack prod for apagada", em "Pool do Cognito no prod"). O bloco lê o status e só apaga com `ROLLBACK_COMPLETE`; com qualquer outro, ou se a leitura falhar, não apaga nada e diz por quê. Troque `<stack do app no prod>` pelo nome da stack. A linha que tira o `\r` garante a comparação mesmo que a saída da AWS CLI do Windows traga `\r\n` (veja o passo 3 de "Implantar o limite de permissões").
@@ -98,13 +98,13 @@ Como o padrão do parâmetro é `http://localhost:5173`, **um deploy do prod sem
 ```bash
 STACK="<stack do app no prod>"
 STATUS=$(
-  aws cloudformation describe-stacks --stack-name "$STACK" --region us-east-2 --profile tomiyama \
+  aws cloudformation describe-stacks --stack-name "$STACK" --region us-east-2 --profile tomiyama-prod \
     --query "Stacks[0].StackStatus" --output text
 )
 STATUS=${STATUS//$'\r'/}
 if [ "$STATUS" = "ROLLBACK_COMPLETE" ]; then
-  aws cloudformation delete-stack --stack-name "$STACK" --region us-east-2 --profile tomiyama
-  aws cloudformation wait stack-delete-complete --stack-name "$STACK" --region us-east-2 --profile tomiyama
+  aws cloudformation delete-stack --stack-name "$STACK" --region us-east-2 --profile tomiyama-prod
+  aws cloudformation wait stack-delete-complete --stack-name "$STACK" --region us-east-2 --profile tomiyama-prod
 elif [ -z "$STATUS" ]; then
   echo "Não consegui ler o status da stack $STACK (o erro da AWS CLI está acima): nada foi apagado."
 else
@@ -629,13 +629,13 @@ aws cognito-idp list-user-pools --max-results 60 --region us-east-2 --profile to
 aws apigatewayv2 get-apis --region us-east-2 --profile tomiyama-prod --query "Items[].Name" --output text
 ```
 
-Antes do primeiro deploy, só pode aparecer a `tomiyama-cd-prod`, depois de criada. Depois dele, só as stacks `tomiyama-cd-prod` e `tomiyama-prod`, o pool `tomiyama-prod-users` e uma HTTP API. Uma stack `aws-sam-cli-managed-default` na lista é sinal de um `sam deploy` manual no projeto do prod.
+Antes do primeiro deploy, só pode aparecer a `tomiyama-cd-prod`, depois de criada, e a `tomiyama-prod` só se a esteira já rodou: em `REVIEW_IN_PROGRESS`, sem recursos, enquanto o primeiro change set dela espera a aprovação ou depois de rejeitado (um change set de uma stack nova cria a stack nesse status, sem template nem recursos, até ser executado; veja o `ChangeSetType` em [CreateChangeSet](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateChangeSet.html)), ou em `ROLLBACK_COMPLETE`, depois de um primeiro deploy que falhou (veja o item 3 de "Primeira execução no prod"). Depois dele, só as stacks `tomiyama-cd-prod` e `tomiyama-prod`, o pool `tomiyama-prod-users` e uma HTTP API. Uma stack `aws-sam-cli-managed-default` na lista é sinal de um `sam deploy` manual no projeto do prod.
 
 ### Preparar o projeto do prod
 
 1. **Projeto.** Crie o projeto do prod em AWS Settings ([settings.aws.com](https://settings.aws.com/)) e confira a região em AWS Settings > View all projects > Overview > Additional Info > Region. Tem de ser us-east-2, a mesma do dev: todos os projetos ficam na região escolhida pelo endereço de contato, e os comandos deste README usam `--region us-east-2`.
-2. **Perfil da CLI.** Rode `aws login --profile tomiyama-prod` e, no navegador, entre no projeto do prod, não no do dev; se a CLI pedir a região, informe `us-east-2`. Confira a conta com `aws sts get-caller-identity --region us-east-2 --profile tomiyama-prod --query Account --output text`: o número tem de ser diferente do que o mesmo comando dá com o perfil do dev (não anote o número em arquivo do repositório). Se for igual, o login entrou no projeto do dev: refaça-o antes de qualquer outro comando. Daqui em diante, todo comando do prod leva `--profile tomiyama-prod`; com o perfil do dev, ele age no projeto do dev.
-3. **Plano e limite de gastos.** Em AWS Settings > Billing, confira o plano do projeto do prod e o limite de gastos (spend limit). O prod usa o DynamoDB on-demand, que cobra por requisição, com o PITR, que cobra pelo tamanho das tabelas (veja "Parâmetros do template"); a esteira custa, por deploy, o mesmo que a do dev (veja "Custo estimado"; não foi conferido se as cotas grátis de lá valem de novo no projeto do prod). O plano gratuito tem créditos e prazo: quando acabam, os recursos do projeto ficam inacessíveis até ele passar para o plano pago. O limite de gastos pausa o projeto quando é atingido, o que tira o prod do ar; perto dele, a SCP da AWS também nega criar stacks, projetos do CodeBuild e pipelines (veja "Criar a stack de CD"). O plano e o limite são decisão do responsável.
+2. **Perfil da CLI.** Rode `aws login --profile tomiyama-prod` e, no navegador, entre no projeto do prod, não no do dev; se a CLI pedir a região, informe `us-east-2`. Versões antigas da AWS CLI v2 não têm o comando `login`, e não conferimos a partir de qual versão ele existe: se a CLI disser que não conhece o comando, atualize a AWS CLI v2 ([instalar ou atualizar](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)) e rode o login de novo. Confira a conta com `aws sts get-caller-identity --region us-east-2 --profile tomiyama-prod --query Account --output text`: o número tem de ser diferente do que o mesmo comando dá com o perfil do dev (não anote o número em arquivo do repositório). Se for igual, o login entrou no projeto do dev: refaça-o antes de qualquer outro comando. Daqui em diante, todo comando do prod leva `--profile tomiyama-prod`; com o perfil do dev, ele age no projeto do dev.
+3. **Plano e limite de gastos.** Em AWS Settings > Billing, confira o plano do projeto do prod e o limite de gastos (spend limit). O prod usa o DynamoDB on-demand, que cobra por requisição, com o PITR, que cobra pelo tamanho das tabelas (veja "Parâmetros do template"); a esteira custa, por deploy, o mesmo que a do dev (veja "Custo estimado"; não foi conferido se as cotas grátis de lá valem de novo no projeto do prod). O que acontece com o projeto e com os dados dele quando acabam os créditos ou o prazo do plano gratuito também não foi conferido: antes de pôr dados reais no prod, o responsável confere isso em AWS Settings > Billing. O limite de gastos pausa o projeto quando é atingido, o que tira o prod do ar; perto dele, a SCP da AWS também nega criar stacks, projetos do CodeBuild e pipelines (veja "Criar a stack de CD"). O plano e o limite são decisão do responsável.
 4. **`BudgetLimitUsd`.** É o limite mensal, em dólares, do alerta do AWS Budgets: um e-mail ao `AdminEmail` quando o gasto real passa de 80% dele e quando a previsão passa de 100%. Escolha um valor acima do gasto esperado do prod e abaixo do limite de gastos, para o alerta chegar antes da pausa. Na stack de CD, o valor tem até 7 dígitos inteiros e até 2 casas decimais, separadas por ponto (`12.5`), sem sinal.
 
 ### Ordem com o front do prod
@@ -658,7 +658,7 @@ O `frontend/AMPLIFY.md` é só do dev; o passo a passo do Amplify no prod virá 
 
 ### Criar a stack de CD do prod
 
-Siga os passos 2 a 4 de "Criar a stack de CD" e "Concluir a conexão no console", com as trocas da tabela de "Dev e prod lado a lado": perfil `tomiyama-prod`, stack `tomiyama-cd-prod`, arquivo `~/tomiyama-cd-prod.json` e conexão `cd-tomiyama-prod`. O passo 1 de lá (ler os parâmetros atuais da stack do app) não se aplica: a `tomiyama-prod` ainda não existe, e os valores vêm desta seção.
+São os passos 2 e 3 de "Criar a stack de CD" e "Concluir a conexão no console", com os nomes do prod da tabela de "Dev e prod lado a lado": perfil `tomiyama-prod`, stack `tomiyama-cd-prod`, arquivo `~/tomiyama-cd-prod.json` e conexão `cd-tomiyama-prod`. Os comandos abaixo já vêm com eles. O passo 1 de lá (ler os parâmetros atuais da stack do app) não se aplica: a `tomiyama-prod` ainda não existe, e os valores vêm desta seção. O passo 4 de lá (mudar a stack de CD depois) está em "Atualizar a stack de CD do prod".
 
 - **Nome.** `tomiyama-cd-prod` não começa com `tomiyama-prod-`, o prefixo da stack do app, como "Criar a stack de CD" exige.
 - **Arquivo de parâmetros.** Fica fora do repositório, porque tem o e-mail real: `tomiyama-cd-prod.json`, na sua pasta pessoal (`~`).
@@ -674,7 +674,7 @@ Siga os passos 2 a 4 de "Criar a stack de CD" e "Concluir a conexão no console"
   ```
 
   Troque `voce@example.com` pelo e-mail real do examinador inicial do prod, `<appid>` pelo do app do prod e `5` pelo valor escolhido em "Preparar o projeto do prod". Os outros parâmetros da stack de CD (`RepositoryId`, `BranchName` e `SamCliVersion`) ficam no padrão, como no dev: o mesmo repositório e o mesmo `main`. O `AllowedOrigin` leva só o domínio do Amplify: a stack de CD não confere as origens, e a regra do app só recusa `localhost` na execução do change set, depois da aprovação (veja "CORS e Amplify"). Guarde o arquivo: ele serve a todo change set `atualizar` da stack de CD do prod, e o `AdminEmail` é `NoEcho` nela (o `describe-stacks` da `tomiyama-cd-prod` mostra `****`; o valor aparece nos parâmetros da `tomiyama-prod` e na definição do pipeline).
-- **Comandos.** Os do passo 3 de "Criar a stack de CD", com as trocas (as explicações estão lá). Na raiz do repositório:
+- **Comandos.** Os do passo 3 de "Criar a stack de CD", com os nomes do prod (as explicações estão lá). Na raiz do repositório:
 
   ```bash
   cd infra
@@ -701,7 +701,44 @@ Siga os passos 2 a 4 de "Criar a stack de CD" e "Concluir a conexão no console"
 
   Como no dev, a execução que o pipeline inicia sozinho ao ser criado falha no `Source`, porque a conexão ainda está `PENDING`, e não mexe em nada.
 - **Conexão.** Siga "Concluir a conexão no console" no console do projeto do prod (não no do dev), em us-east-2, com a `cd-tomiyama-prod`. Para conferir: `aws codeconnections get-connection --connection-arn <saída ConnectionArn da tomiyama-cd-prod> --query Connection.ConnectionStatus --region us-east-2 --profile tomiyama-prod` tem de dar `AVAILABLE`.
-- **Mudanças depois.** Use o passo 4 de "Criar a stack de CD", com as mesmas trocas. Um `cd-pipeline.yaml` novo vai primeiro para a `tomiyama-cd-dev` e só depois, conferido lá, para a `tomiyama-cd-prod`. Não mude o `AdminEmail` do arquivo (veja "Primeira execução no prod").
+- **Mudanças depois.** Use os comandos de "Atualizar a stack de CD do prod". Um `cd-pipeline.yaml` novo vai primeiro para a `tomiyama-cd-dev` e só depois, conferido lá, para a `tomiyama-cd-prod`. Não mude o `AdminEmail` do arquivo (veja "Primeira execução no prod").
+
+### Atualizar a stack de CD do prod
+
+Para mudar a `tomiyama-cd-prod` depois de criada (um `cd-pipeline.yaml` novo, já aplicado e conferido na `tomiyama-cd-dev`, ou outro valor no arquivo de parâmetros, como o `AllowedOrigin` corrigido depois de "Depois da falha"), use um change set de update com o arquivo do prod, `~/tomiyama-cd-prod.json`; se um valor mudou, edite o arquivo antes. Com o arquivo do dev, a `tomiyama-cd-prod` passaria a usar os parâmetros do dev (`AppStackName`, `Environment` e o `AllowedOrigin` com `localhost`). As explicações de cada comando estão no passo 4 de "Criar a stack de CD". Na raiz do repositório, crie o change set, espere e confira:
+
+```bash
+cd infra
+PARAMS_FILE="$(cygpath -m ~ 2>/dev/null || echo ~)/tomiyama-cd-prod.json"
+aws cloudformation create-change-set --stack-name tomiyama-cd-prod --change-set-name atualizar \
+  --change-set-type UPDATE --template-body file://cd-pipeline.yaml \
+  --parameters "file://$PARAMS_FILE" \
+  --capabilities CAPABILITY_NAMED_IAM --region us-east-2 --profile tomiyama-prod
+aws cloudformation wait change-set-create-complete --stack-name tomiyama-cd-prod \
+  --change-set-name atualizar --region us-east-2 --profile tomiyama-prod
+aws cloudformation describe-change-set --stack-name tomiyama-cd-prod --change-set-name atualizar \
+  --region us-east-2 --profile tomiyama-prod --output table \
+  --query "{Status: Status, StatusReason: StatusReason, Changes: Changes[].ResourceChange.[Action,LogicalResourceId,ResourceType,Replacement]}"
+```
+
+Com `FAILED` (por exemplo, sem mudanças em relação à stack), não há o que executar. Apague o change set, e também um `CREATE_COMPLETE` que você decidiu não executar, antes de criar outro com o mesmo nome: `aws cloudformation delete-change-set --stack-name tomiyama-cd-prod --change-set-name atualizar --region us-east-2 --profile tomiyama-prod`. Com `CREATE_COMPLETE`, confira a lista: espere `Modify` nos recursos que o PR mudou. Se a `GitHubConnection` aparecer com Replacement `True`, a conexão nova nasce `PENDING` e precisa ser concluída de novo, no console do projeto do prod (veja "Concluir a conexão no console"). Depois, veja o antes e o depois de cada propriedade que muda, com atenção aos recursos `AWS::IAM::*` e `AWS::S3::BucketPolicy`:
+
+```bash
+aws cloudformation describe-change-set --stack-name tomiyama-cd-prod --change-set-name atualizar \
+  --include-property-values --region us-east-2 --profile tomiyama-prod --output json \
+  --query "Changes[].ResourceChange.{Action: Action, LogicalId: LogicalResourceId, Type: ResourceType, Replacement: Replacement, Properties: Details[].Target.{Name: Name, Path: Path, Change: AttributeChangeType, Before: BeforeValue, After: AfterValue}, BeforeContext: BeforeContext, AfterContext: AfterContext}"
+```
+
+Então execute e espere o update:
+
+```bash
+aws cloudformation execute-change-set --stack-name tomiyama-cd-prod --change-set-name atualizar \
+  --region us-east-2 --profile tomiyama-prod
+aws cloudformation wait stack-update-complete --stack-name tomiyama-cd-prod \
+  --region us-east-2 --profile tomiyama-prod
+```
+
+O `wait stack-update-complete` sai com erro se o update falhar ou voltar. Atualizar a stack de CD não dispara execução da esteira: depois de corrigir um parâmetro do app, como o `AllowedOrigin`, rode a esteira de novo (veja "Primeira execução no prod" ou "Deploys seguintes no prod").
 
 ### Seções do dev que não valem no prod
 
@@ -715,7 +752,7 @@ Conferidas no README e no histórico do `main` (`git log --first-parent`):
 - **"Voltar a stack de CD para antes do #179":** a `tomiyama-cd-prod` nunca teve uma versão anterior ao #179, então não há para onde voltar. Tirar o limite do prod seria uma decisão nova do responsável.
 - **"Remover a stack de CD":** a `tomiyama-prod` usa o papel e o limite que a stack de CD cria, e o passo 1 de lá troca o papel com um `sam deploy` manual. Com o prod no ar, não remova a `tomiyama-cd-prod`; se um dia for preciso, é outra decisão do responsável.
 
-Valem no prod, com as trocas da tabela: "Rodar escolhendo o commit", "Confira as mudanças de IAM", "Quando não há mudanças", "Custo estimado", "Limite de permissões dos papéis das funções", "Pool do Cognito no prod" e "CORS e Amplify".
+Valem no prod, com os nomes da tabela: "Rodar escolhendo o commit", "Confira as mudanças de IAM", "Quando não há mudanças", "Custo estimado" e "Limite de permissões dos papéis das funções". "Pool do Cognito no prod" e "CORS e Amplify" são do prod, e os comandos delas já trazem o perfil `tomiyama-prod`.
 
 ### Primeira execução no prod
 
@@ -735,7 +772,7 @@ Valem no prod, com as trocas da tabela: "Rodar escolhendo o commit", "Confira as
      --query "Parameters[].[ParameterKey,ParameterValue]" --output table
    ```
 
-   Têm de vir `Environment` `prod`, o `AllowedOrigin` só com o domínio do Amplify do prod (veja "Conferir antes de aprovar", em "CORS e Amplify"; com `localhost`, rejeite), o `AdminEmail` do examinador inicial, o `BudgetLimitUsd` escolhido e o `FunctionPermissionsBoundary` com o ARN `arn:aws:iam::<conta do prod>:policy/cd/cd-tomiyama-prod-function-boundary`. Confira os recursos e as mudanças de IAM como em "Rodar escolhendo o commit" (o comando de "Deploys seguintes no prod" lista os recursos). Para aprovar, use CodePipeline > `tomiyama-cd-prod` > **Review**, no console do projeto do prod. Rejeitar não cria nenhum recurso.
+   Têm de vir `Environment` `prod`, o `AllowedOrigin` só com o domínio do Amplify do prod (veja "Conferir antes de aprovar", em "CORS e Amplify"; com `localhost`, rejeite), o `AdminEmail` do examinador inicial, o `BudgetLimitUsd` escolhido e o `FunctionPermissionsBoundary` com o ARN `arn:aws:iam::<conta do prod>:policy/cd/cd-tomiyama-prod-function-boundary`. Confira os recursos e as mudanças de IAM como em "Rodar escolhendo o commit" (o comando de "Deploys seguintes no prod" lista os recursos). Para aprovar, use CodePipeline > `tomiyama-cd-prod` > **Review**, no console do projeto do prod. Rejeitar não cria nenhum recurso; a `tomiyama-prod` continua em `REVIEW_IN_PROGRESS`, sem recursos (veja "Nada além do prod no projeto").
 3. **Se falhar.** Veja o status e os eventos da stack:
 
    ```bash
@@ -747,16 +784,16 @@ Valem no prod, com as trocas da tabela: "Rodar escolhendo o commit", "Confira as
 
    Um primeiro deploy que falha termina em `ROLLBACK_COMPLETE`, e o que fazer depende do motivo:
 
-   - **Falha pela regra do `localhost`** ("Parameter validation failed: assertion error" nos eventos): a execução parou antes de criar qualquer recurso, a stack ficou vazia e nada ficou retido. Siga "Depois da falha", em "CORS e Amplify": apague a stack com o bloco de lá, com o perfil trocado pelo `tomiyama-prod` nas três chamadas e `tomiyama-prod` no lugar de `<stack do app no prod>`; corrija o `AllowedOrigin` no arquivo de parâmetros, atualize a stack de CD (change set `atualizar`) e rode de novo.
-   - **Falha depois de criar recursos** (um recurso em `CREATE_FAILED` nos eventos, como um AccessDenied do papel de execução ou o `InitialData` respondendo `FAILED`): o rollback apaga o que não é retido, mas sobram o pool do Cognito (com a proteção contra exclusão), os grupos, o examinador inicial (que já recebeu a senha temporária), as tabelas e o bucket de imagens. Antes de apagar a stack, anote o que ficou retido (o rollback marca esses recursos com `DELETE_SKIPPED`; o `PhysicalResourceId` é o id do pool e o nome de cada tabela e do bucket):
+   - **Falha pela regra do `localhost`** ("Parameter validation failed: assertion error" nos eventos): a execução parou antes de criar qualquer recurso, a stack ficou vazia e nada ficou retido. Siga "Depois da falha", em "CORS e Amplify": apague a stack com o bloco de lá, com `tomiyama-prod` no lugar de `<stack do app no prod>`; corrija o `AllowedOrigin` no arquivo de parâmetros, atualize a stack de CD (veja "Atualizar a stack de CD do prod") e rode de novo.
+   - **Falha depois de criar recursos** (um recurso em `CREATE_FAILED` nos eventos, como um AccessDenied do papel de execução ou o `InitialData` respondendo `FAILED`): o rollback apaga o que não é retido, mas sobram o pool do Cognito (com a proteção contra exclusão), os grupos, o examinador inicial (que já recebeu a senha temporária), as tabelas e o bucket de imagens. Antes de apagar a stack, anote o que ficou retido. O esperado é que os eventos da stack mostrem cada recurso retido com o status `DELETE_SKIPPED`, mas isso não foi conferido numa falha de verdade. O comando abaixo lê todos os eventos da stack (a saída `table` junta todas as páginas antes de aplicar a consulta) e mostra só esses; o `PhysicalResourceId` é o id do pool e o nome de cada tabela e do bucket:
 
      ```bash
-     aws cloudformation list-stack-resources --stack-name tomiyama-prod --region us-east-2 --profile tomiyama-prod \
-       --query "StackResourceSummaries[?ResourceStatus=='DELETE_SKIPPED'].[LogicalResourceId,ResourceType,PhysicalResourceId]" \
+     aws cloudformation describe-stack-events --stack-name tomiyama-prod --region us-east-2 --profile tomiyama-prod \
+       --query "StackEvents[?ResourceStatus=='DELETE_SKIPPED'].[Timestamp,LogicalResourceId,ResourceType,PhysicalResourceId]" \
        --output table
      ```
 
-     Depois siga "Se o primeiro deploy prod falhar", em "Pool do Cognito no prod", no projeto do prod: apague esses recursos e a stack vazia (o mesmo bloco de "Depois da falha") antes de rodar de novo.
+     Se nada aparecer, não conclua que nada ficou retido: confira à mão, no console do projeto do prod, em us-east-2, o Cognito (o pool `tomiyama-prod-users`), o DynamoDB (as tabelas do app) e o S3 (o bucket de imagens; os buckets da `tomiyama-cd-prod` são da esteira e ficam). Depois siga "Se o primeiro deploy prod falhar", em "Pool do Cognito no prod": apague os recursos retidos e a stack vazia (o mesmo bloco de "Depois da falha") antes de rodar de novo.
 
 4. **O `AdminEmail` não muda depois.** Trocá-lo no arquivo de parâmetros e atualizar a stack de CD faria a próxima execução substituir o examinador inicial e os vínculos dele, e o antigo ficaria no pool e nos grupos (veja "Não troque o `AdminEmail` no prod", em "Pool do Cognito no prod"). Os outros examinadores e masters entram pelo console ou pela CLI.
 
@@ -777,7 +814,7 @@ Valem no prod, com as trocas da tabela: "Rodar escolhendo o commit", "Confira as
      | grep -i "^access-control-allow-origin"
    ```
 
-   O primeiro mostra `401`: toda rota pede o token do Cognito, e o API Gateway recusa o pedido antes da função. O segundo mostra `access-control-allow-origin: https://main.<appid>.amplifyapp.com`, o domínio do prod. O terceiro não mostra nada, porque o front local não está no CORS do prod; se mostrar, confira o `AllowedOrigin` da stack.
+   No primeiro, o esperado é `401`, porque toda rota pede o token do Cognito e o autorizador JWT da API recusa o pedido sem token antes da função; isso ainda não foi visto no prod, e, se vier outro código, investigue antes de seguir. O segundo deve mostrar `access-control-allow-origin: https://main.<appid>.amplifyapp.com`, o domínio do prod. No terceiro, o esperado é que não apareça nada, porque o front local não está no CORS do prod; isso também não foi visto no prod, e, se aparecer o cabeçalho, confira o `AllowedOrigin` da stack.
 3. **PITR.** O template liga o PITR nas 7 tabelas do prod (`PointInTimeRecoveryEnabled` com a condição `IsProd`). Para conferir (o `\r` sai como em "Implantar o limite de permissões"):
 
    ```bash
