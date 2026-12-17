@@ -208,7 +208,12 @@ function collect(container: Container, media: readonly string[], out: Entry[]): 
     const declarations: Declaration[] = [];
     node.each((child) => {
       if (child.type === 'decl') {
-        declarations.push({ prop: child.prop, value: child.value, important: child.important });
+        // postcss leaves `important` undefined when there is no `!important` (typed so since 8.5.35).
+        declarations.push({
+          prop: child.prop,
+          value: child.value,
+          important: child.important === true,
+        });
       }
     });
     if (declarations.length === 0) return;
@@ -429,7 +434,11 @@ export class Styles {
       postcss.parse(`a{${inline}}`).walkDecls((declaration) => {
         order += 1;
         offer(
-          { prop: declaration.prop, value: declaration.value, important: declaration.important },
+          {
+            prop: declaration.prop,
+            value: declaration.value,
+            important: declaration.important === true,
+          },
           true,
           0,
           order,
