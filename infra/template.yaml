@@ -51,6 +51,42 @@ Parameters:
       ARN do limite de permissões (permissions boundary) dos papéis das funções; a esteira passa o
       da stack de CD (saída FunctionPermissionsBoundaryArn). Vazio, os papéis ficam sem limite.
 
+Rules:
+  # No local front in the prod CORS (#130). AllowedPattern takes http://localhost
+  # in every environment because dev needs it; in prod it is the dev line copied
+  # by mistake. CloudFormation checks rules when it executes the change set, not
+  # when it builds it (tried on AWS, #130): the change set is created, and the
+  # execution fails ("Parameter validation failed: assertion error: ...") before
+  # anything is created or changed. So "sam deploy" fails in the execution, and
+  # the CD pipeline fails in its ExecuteChangeSet action, after the manual
+  # approval. A first deploy ends in ROLLBACK_COMPLETE (empty, delete it before
+  # the next one), an update in UPDATE_ROLLBACK_COMPLETE (the previous version;
+  # fix AllowedOrigin and deploy again): see "CORS e Amplify" in
+  # backend/README.md. Rule functions compare whole items only (no prefix or
+  # regex), so the list names the local origins this project uses:
+  #   http://localhost:5173  Vite dev server (frontend/vite.config.ts, strictPort)
+  #                          and the dev example of backend/README.md;
+  #   http://localhost:4173  "npm run preview" (frontend/package.json), Vite's
+  #                          default preview port (vite.config.ts sets none);
+  #   http://localhost       no port.
+  # Any other localhost port still passes AllowedPattern. The Default of
+  # AllowedOrigin is http://localhost:5173, so a prod deploy that leaves
+  # AllowedOrigin out fails here, on purpose. RuleCondition cannot use the IsProd
+  # condition (rules take only rule functions), hence the Fn::Equals.
+  ProdAllowedOriginWithoutLocalhost:
+    RuleCondition: !Equals [!Ref Environment, prod]
+    Assertions:
+      - Assert: !Not
+          - !Or
+            - Fn::Contains: [!Ref AllowedOrigin, http://localhost]
+            - Fn::Contains: [!Ref AllowedOrigin, http://localhost:5173]
+            - Fn::Contains: [!Ref AllowedOrigin, http://localhost:4173]
+        AssertDescription: >-
+          No prod, o AllowedOrigin não pode ter http://localhost (nem nas portas 5173 e 4173
+          do front local); passe só o domínio do Amplify, como
+          https://main.<appid>.amplifyapp.com. Sem o AllowedOrigin vale o padrão
+          http://localhost:5173, que também é recusado no prod.
+
 Conditions:
   IsProd: !Equals [!Ref Environment, prod]
   HasFunctionPermissionsBoundary: !Not [!Equals [!Ref FunctionPermissionsBoundary, ""]]
