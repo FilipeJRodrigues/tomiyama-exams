@@ -25,7 +25,15 @@ held:
   there makes the prod CD stack point its pipeline at a dev app stack), no bash line of the
   section carries a dev name, the ``REVIEW_IN_PROGRESS`` of a new stack is the one the
   ``CreateChangeSet`` reference gives, and the listing of the retained resources, with the
-  real AWS CLI, reads every page of the events before the filter (``--output table``).
+  real AWS CLI, reads every page of the events before the filter (``--output table``);
+- third round (the ``delete-change-set`` of "Criar a stack de CD do prod", out of the order
+  of #68 since the fix): in both CD subsections of the prod, the delete is a choice, in the
+  text, after the describe that shows the ``Status`` and before the execute, never a line
+  of a bash block (a mutation run put it before the create, or at the end of a block, with
+  every test green); what the text says of it (the waiter fails on ``FAILED``, the
+  same name gives ``AlreadyExistsException``) is what botocore has; the subsection keeps
+  the sentence that sends the reader to the dev steps only for the explanations, and the
+  one command of "Concluir a conexão no console" with the prod names.
 """
 
 import json
@@ -252,6 +260,13 @@ SAFETY = [
         "Atualizar a stack de CD do prod",
         "Com o arquivo do dev, a `tomiyama-cd-prod` passaria a usar os parâmetros do dev",
     ),
+    # Third round: every command of the creation is in the subsection, and the dev ones act
+    # on the dev project; swapping this for "copy the missing ones from there" kept all green.
+    (
+        "Criar a stack de CD do prod",
+        "Os de lá levam o perfil `tomiyama` e a `tomiyama-cd-dev` e agem no projeto do dev: "
+        "de lá, leia só as explicações.",
+    ),
 ]
 
 
@@ -266,6 +281,7 @@ SAFETY_IDS = [
     "replacement",
     "retidos-sem-delete-skipped",
     "arquivo-do-dev-na-cd-prod",
+    "criar-so-explicacoes-do-dev",
 ]
 
 
@@ -644,3 +660,98 @@ def test_readme_prod_qa_review_in_progress_is_the_create_change_set_state() -> N
     assert "a `tomiyama-prod` continua em `REVIEW_IN_PROGRESS`" in prod._flat(
         prod._subsection("Primeira execução no prod")
     )
+
+
+# ------------------------------------------------------------------ the delete of a change set
+CD_SUBSECTIONS = [
+    ("Criar a stack de CD do prod", "criar"),
+    ("Atualizar a stack de CD do prod", "atualizar"),
+]
+
+
+def _block_lines(markdown: str) -> set[int]:
+    """Numbers (from 1, as in ``cli_tests._commands``) of the lines inside fenced blocks."""
+    lines, inside = set(), False
+    for number, line in enumerate(markdown.splitlines(), 1):
+        if line.strip().startswith("```"):
+            inside = not inside
+        elif inside:
+            lines.add(number)
+    return lines
+
+
+@pytest.mark.parametrize(("title", "name"), CD_SUBSECTIONS, ids=["criar", "atualizar"])
+def test_readme_prod_qa_cd_change_set_is_deleted_only_by_choice(title: str, name: str) -> None:
+    """test_readme_prod_waits_for_the_cd_change_set_before_describing_and_executing_it
+    leaves the delete-change-set out of the order of #68, as the dev's regression does.
+    It is still not a step: it is for a FAILED change set, or one the operator decided not
+    to execute, so it comes in the text, after the describe that shows the Status and
+    before the execute. In a bash block, pasting the block runs it every time: before the
+    create, it fails on a stack that does not exist yet; after the describe, it deletes
+    the change set just reviewed, and the execute fails (ChangeSetNotFound)."""
+    markdown = prod._subsection(title)
+    blocks = _block_lines(markdown)
+    commands = [
+        (line, tokens)
+        for line, tokens in cli_tests._commands(markdown)
+        if tokens[1] == "cloudformation"
+    ]
+    verbs = [tokens[2] for _, tokens in commands]
+    deletes = [index for index, verb in enumerate(verbs) if verb == "delete-change-set"]
+
+    assert len(deletes) == 1, deletes
+    (index,) = deletes
+    line, tokens = commands[index]
+    assert line not in blocks, f"{title}: o delete-change-set está num bloco bash"
+    assert verbs.index("describe-change-set") < index < verbs.index("execute-change-set"), verbs
+    assert prod._option(tokens, "--stack-name") == prod.CD_STACK
+    assert prod._option(tokens, "--change-set-name") == name
+
+
+def test_readme_prod_qa_cd_change_set_delete_reasons_match_botocore() -> None:
+    """What "Criar a stack de CD do prod" says of the delete: the waiter fails on FAILED,
+    and a change set left on the stack (FAILED, or created and not executed) makes the next
+    create-change-set with its name fail with AlreadyExistsException (a change set name is
+    unique among those of the stack). Only executing a change set deletes the others."""
+    session = botocore.session.get_session()
+    model = session.get_service_model("cloudformation")
+    waiter = session.get_waiter_model("cloudformation").get_waiter("ChangeSetCreateComplete")
+    acceptors = {
+        acceptor.expected: acceptor.state
+        for acceptor in waiter.acceptors
+        if acceptor.matcher == "path"
+    }
+    create = model.operation_model("CreateChangeSet")
+    execute = re.sub(r"<[^>]+>", "", model.operation_model("ExecuteChangeSet").documentation)
+    text = prod._flat(prod._subsection("Criar a stack de CD do prod"))
+
+    assert acceptors == {"CREATE_COMPLETE": "success", "FAILED": "failure"}
+    assert "AlreadyExistsException" in [shape.name for shape in create.error_shapes]
+    assert "must be unique among all change sets that are associated with the specified stack" in (
+        _doc("cloudformation", "CreateChangeSetInput", "ChangeSetName")
+    )
+    assert "CloudFormation deletes all other change sets associated with the stack" in execute
+    assert "o `wait change-set-create-complete` sai com erro se o change set terminar `FAILED`" in (
+        text
+    )
+    assert (
+        "criado e não executado, ele continua na stack, e o próximo `create-change-set` com o "
+        "nome `criar` falha (`AlreadyExistsException`) enquanto ele estiver lá"
+    ) in text
+
+
+def test_readme_prod_qa_cd_create_has_the_connection_check_with_the_prod_names() -> None:
+    """ "Criar a stack de CD do prod" says every command of the steps it follows is in it;
+    test_133_readme_prod_cd_create_has_every_command_of_step_3 reads step 3 only. The one
+    command of "Concluir a conexão no console" (the status of the connection) is there too,
+    with the prod names: the dev one, with the dev profile, asks the dev project."""
+    text = cli_tests.README.read_text(encoding="utf-8")
+    start = text.index("\n### Concluir a conexão no console\n")
+    console = text[start : text.index("\n### ", start + 1)]
+    created = prod._subsection("Criar a stack de CD do prod")
+    arn = re.compile(r"<saída ConnectionArn[^>]*>")
+    dev = [line for line in _runbook(arn.sub("<arn>", console), _as_prod) if line[0] == "aws"]
+
+    assert [line[:3] for line in dev] == [("aws", "codeconnections", "get-connection")]
+    assert dev[0] in _runbook(arn.sub("<arn>", created))
+    assert f"<saída ConnectionArn da {prod.CD_STACK}>" in created
