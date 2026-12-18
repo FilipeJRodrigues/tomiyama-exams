@@ -58,10 +58,13 @@ GLOBAL_OPTIONS = {
     "generate-cli-skeleton",
 }
 OUTPUT_FORMATS = {"json", "text", "table", "yaml", "yaml-stream"}
-# High-level customizations of the CLI, not operations of the model.
+# High-level customizations of the CLI, not operations of the model. "aws login"
+# (AWS CLI v2) signs a profile in with the console credentials (the prod profile of
+# "Deploy do prod", card #133); botocore has no "login" service.
 CUSTOM_COMMANDS = {
     ("s3", None),
     ("configure", None),
+    ("login", None),
     ("cloudformation", "deploy"),
     ("cloudformation", "package"),
 }

@@ -25,6 +25,11 @@ ou com uma saída que a CLI monta inteira antes de aplicar a consulta, como
 `--output json`). De modo geral, nenhum comando do README com `--output text` numa
 operação paginada consulta fora da chave de resultado sem `--no-paginate`.
 Issue: #130
+
+Mudança de especificação (card #133, decisão do responsável de 2026-12-17): o prod fica
+num projeto da AWS só dele, com o perfil `tomiyama-prod`, e os comandos de "CORS e
+Amplify" passam a usá-lo. O config falso deste teste só tem esse perfil: com o perfil do
+dev (`tomiyama`), a AWS CLI não acha o perfil e o comando falha.
 """
 
 import os
@@ -148,7 +153,7 @@ def test_130_readme_origin_read_prints_only_the_origin_with_two_pages(tmp_path: 
         and any("AllowedOrigin" in token for token in tokens)
     ]
     config = tmp_path / "config"
-    config.write_text("[profile tomiyama]\nregion = us-east-2\n", encoding="utf-8")
+    config.write_text("[profile tomiyama-prod]\nregion = us-east-2\n", encoding="utf-8")
     (tmp_path / "credentials").write_text("", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("AWS_")}
     env.update(

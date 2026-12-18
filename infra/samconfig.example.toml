@@ -4,6 +4,12 @@
 # Depois, dentro de infra/:
 #   sam build --config-env dev
 #   sam deploy --config-env dev
+#
+# O prod não tem bloco aqui, de propósito: o deploy do prod é só pela esteira
+# (stack de CD tomiyama-cd-prod, no projeto da AWS do prod), nunca por sam deploy
+# manual. O deploy manual roda com a credencial de quem o executa, da máquina dele,
+# e pode subir código local que não passou por PR. Veja a seção "Deploy do prod"
+# do backend/README.md.
 version = 0.1
 
 [dev.global.parameters]
@@ -29,5 +35,5 @@ parameter_overrides = "Environment=dev AdminEmail=voce@example.com"
 # Com o front no Amplify, libere as duas origens no CORS (troque <appid> e use
 # esta linha no lugar da de cima). Os pares são separados por espaço; as origens,
 # por vírgula, sem espaço e sem barra no fim. As aspas internas são escapadas (\")
-# porque a linha inteira é uma string TOML. No prod, deixe só o domínio do Amplify.
+# porque a linha inteira é uma string TOML. O prod não usa este arquivo (veja acima).
 # parameter_overrides = "Environment=dev AdminEmail=voce@example.com AllowedOrigin=\"http://localhost:5173,https://main.<appid>.amplifyapp.com\""
