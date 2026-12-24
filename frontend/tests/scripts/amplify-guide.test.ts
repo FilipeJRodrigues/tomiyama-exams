@@ -2,8 +2,8 @@
  * #249: frontend/AMPLIFY.md has one part per Amplify app, dev and prod, each in its own AWS
  * project. A command copied from one part runs in the project of the profile it carries, so the
  * guide is locked here: every `aws` command of the prod part targets the prod project, every one
- * of the dev part the dev project; the prod part turns the auto build off and publishes a chosen
- * commit; the variables match scripts/deployEnv.ts; the rewrite rule stays a single JSON block
+ * of the dev part the dev project; the prod part turns the auto build off and publishes the tip of
+ * the git branch `prod`, moved to the chosen commit; the variables match scripts/deployEnv.ts; the rewrite rule stays a single JSON block
  * (read by deployEnv.qa.test.ts); and the files that point to the guide still do.
  */
 import { describe, expect, it } from 'vitest';
@@ -134,7 +134,7 @@ describe('frontend/AMPLIFY.md, dev and prod apps (#249)', () => {
     const commands = awsCommands(prod);
     expect(
       commands.some((command) =>
-        /^aws amplify update-branch .*--branch-name main .*--no-enable-auto-build/.test(command),
+        /^aws amplify update-branch .*--branch-name prod .*--no-enable-auto-build/.test(command),
       ),
     ).toBe(true);
     expect(
@@ -147,16 +147,62 @@ describe('frontend/AMPLIFY.md, dev and prod apps (#249)', () => {
     }
   });
 
-  it('publishes the prod front only as a RELEASE of a chosen commit', async () => {
+  it('publishes the prod front only as a RELEASE of the prod branch', async () => {
     const { prod } = await guideParts();
     const publishes = awsCommands(prod).filter((command) => command.includes(' start-job '));
     expect(publishes.length).toBeGreaterThan(0);
     for (const command of publishes) {
-      expect([command, command.includes('--job-type RELEASE --commit-id ')]).toEqual([
+      expect([command, command.includes('--branch-name prod --job-type RELEASE')]).toEqual([
         command,
         true,
       ]);
     }
+  });
+
+  it('never relies on --commit-id, which AWS does not document as choosing the build', async () => {
+    const { guide } = await guideParts();
+    for (const command of awsCommands(guide)) {
+      expect([command, command.includes('--commit-id')]).toEqual([command, false]);
+    }
+  });
+
+  it('names only the prod branch in the commands and the domain of the prod part', async () => {
+    const { prod } = await guideParts();
+    for (const command of awsCommands(prod).filter((text) => text.includes('--branch-name'))) {
+      expect([command, /--branch-name prod(?![\w-])/.test(command)]).toEqual([command, true]);
+    }
+    expect(prod).toContain('https://prod.<appid>.amplifyapp.com');
+    expect(prod).not.toContain('https://main.');
+  });
+
+  it('moves the prod branch only to a commit of main, and forces it only to go back', async () => {
+    const { prod } = await guideParts();
+    const blocks = [...prod.matchAll(FENCE)].map(([, body = '']) => body);
+    const pushes = blocks.filter((body) => body.includes('git push'));
+    expect(pushes).toHaveLength(2);
+    for (const body of pushes) {
+      const check = body.indexOf('git rev-list --first-parent origin/main | grep -qxF "$SHA"');
+      expect(check).toBeGreaterThanOrEqual(0);
+      expect(body.indexOf('git push')).toBeGreaterThan(check);
+      expect(body).toContain('origin "$SHA:refs/heads/prod"');
+    }
+    const forced = blocks.filter((body) => /--force|git push (-f|.* \+)/.test(body));
+    expect(forced).toHaveLength(1);
+    expect(forced[0]).toContain('--force-with-lease="refs/heads/prod:$OLD"');
+    expect(prod.indexOf(forced[0] ?? '')).toBeGreaterThan(prod.indexOf('### Voltar uma versão'));
+  });
+
+  it('starts the prod job only when the prod branch is at the chosen commit', async () => {
+    const { prod } = await guideParts();
+    const [block = ''] = [...prod.matchAll(FENCE)]
+      .map(([, body = '']) => body)
+      .filter((body) => body.includes('amplify start-job'));
+    const check = block.indexOf('if [ -n "$SHA" ] && [ "$REMOTE" = "$SHA" ]; then');
+    expect(block).toContain('git ls-remote origin refs/heads/prod');
+    // A refused publish must not leave the job of the previous one in the terminal.
+    expect(block).toMatch(/^JOB_ID=$/m);
+    expect(check).toBeGreaterThanOrEqual(0);
+    expect(block.indexOf('amplify start-job')).toBeGreaterThan(check);
   });
 
   it('shows how to publish the dev front by hand, now that its auto build is off', async () => {

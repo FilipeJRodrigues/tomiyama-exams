@@ -24,7 +24,7 @@ Parameters:
     Description: >-
       Origens do front-end liberadas no CORS, separadas por vírgula e sem espaços. No dev,
       http://localhost:5173 e o domínio do Amplify; no prod, só o domínio do Amplify
-      (https://main.<appid>.amplifyapp.com). Origem não leva barra no fim.
+      (https://prod.<appid>.amplifyapp.com). Origem não leva barra no fim.
   BudgetLimitUsd:
     Type: Number
     Default: 1
@@ -84,7 +84,7 @@ Rules:
         AssertDescription: >-
           No prod, o AllowedOrigin não pode ter http://localhost (nem nas portas 5173 e 4173
           do front local); passe só o domínio do Amplify, como
-          https://main.<appid>.amplifyapp.com. Sem o AllowedOrigin vale o padrão
+          https://prod.<appid>.amplifyapp.com. Sem o AllowedOrigin vale o padrão
           http://localhost:5173, que também é recusado no prod.
 
 Conditions:

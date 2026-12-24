@@ -70,9 +70,9 @@ Todas as funções escrevem no log group `/aws/lambda/<stack>`, um stream por fu
 `AllowedOrigin` é uma lista (`CommaDelimitedList`): as origens vão separadas por vírgula, sem espaço, e cada uma é `esquema://host[:porta]`, **sem barra no fim** e sem caminho (o navegador compara a origem exata). O template recusa `*`, `http://` fora de `http://localhost` e letras maiúsculas (`AllowedPattern`, conferido em cada item): a API aceita o cabeçalho `Authorization`, e `*` deixaria qualquer site chamá-la com um token.
 
 - **dev:** o front local e o do Amplify, `AllowedOrigin="http://localhost:5173,https://main.<appid>.amplifyapp.com"`;
-- **prod:** só o domínio do Amplify, `AllowedOrigin=https://main.<appid>.amplifyapp.com`.
+- **prod:** só o domínio do Amplify, `AllowedOrigin=https://prod.<appid>.amplifyapp.com`.
 
-O `<appid>` aparece no console do Amplify depois de criar o app. Na linha de comando, acrescente o par ao `--parameter-overrides`; no `samconfig.toml`, veja a linha comentada em `infra/samconfig.example.toml` (as aspas internas vão escapadas, `\"`). Sem o parâmetro, vale só `http://localhost:5173` (no prod, o deploy falha; veja abaixo); numa stack que já existe, o `sam deploy` reaproveita o valor anterior.
+O começo do domínio é o nome da branch que o app publica: `main` no dev e `prod` no prod (veja "Ordem com o front do prod"). O `<appid>` aparece no console do Amplify depois de criar o app. Na linha de comando, acrescente o par ao `--parameter-overrides`; no `samconfig.toml`, veja a linha comentada em `infra/samconfig.example.toml` (as aspas internas vão escapadas, `\"`). Sem o parâmetro, vale só `http://localhost:5173` (no prod, o deploy falha; veja abaixo); numa stack que já existe, o `sam deploy` reaproveita o valor anterior.
 
 **No prod, nada de `localhost` (card #130).** Com `Environment` `prod`, a regra `ProdAllowedOriginWithoutLocalhost` do template (seção `Rules`) barra o deploy se a lista tiver alguma destas origens, sozinha ou junto do domínio do Amplify:
 
@@ -602,8 +602,8 @@ O prod roda num projeto da AWS só dele, separado do dev, e só recebe deploy pe
 | Arquivo de parâmetros da stack de CD, fora do repositório | `~/tomiyama-cd-dev.json` | `~/tomiyama-cd-prod.json` |
 | Deploy | esteira ou `sam deploy` manual | só a esteira |
 | Parâmetro `Environment` | `dev` | `prod` |
-| Parâmetro `AllowedOrigin` | `http://localhost:5173,https://main.<appid>.amplifyapp.com` (o front local e o app do dev) | só `https://main.<appid>.amplifyapp.com`, com o `<appid>` do app do prod |
-| App do Amplify | o do dev, no projeto do dev ([`frontend/AMPLIFY.md`](../frontend/AMPLIFY.md)) | um app próprio, no projeto do prod (o guia virá numa etapa do front) |
+| Parâmetro `AllowedOrigin` | `http://localhost:5173,https://main.<appid>.amplifyapp.com` (o front local e o app do dev) | só `https://prod.<appid>.amplifyapp.com`, com o `<appid>` do app do prod |
+| App do Amplify | o do dev, no projeto do dev ([`frontend/AMPLIFY.md`](../frontend/AMPLIFY.md)) | um app próprio, no projeto do prod, que publica a branch `prod` ([`frontend/AMPLIFY.md`, na parte do prod](../frontend/AMPLIFY.md#app-do-prod)) |
 | Parâmetro `AdminEmail` | o atual da `tomiyama-dev` | o e-mail real do examinador inicial do prod, escolhido uma vez e nunca trocado |
 | Parâmetro `BudgetLimitUsd` | `1`, o padrão | o valor escolhido pelo responsável (veja "Preparar o projeto do prod") |
 
@@ -642,7 +642,7 @@ Antes do primeiro deploy, só pode aparecer a `tomiyama-cd-prod`, depois de cria
 
 O `AllowedOrigin` do prod precisa do domínio do app do Amplify do prod, e o front precisa das saídas da stack do prod. Por isso, a ordem é:
 
-1. Crie o app do Amplify do prod, no projeto do prod e ainda sem build, só para saber o domínio: `https://main.<appid>.amplifyapp.com` (o `<appid>` aparece no console do Amplify; `main` é a branch publicada).
+1. Crie a branch `prod` do repositório, no commit da primeira execução (o critério está no item 1 de "Primeira execução no prod"). Crie o app do Amplify do prod, no projeto do prod, com essa branch, para saber o domínio: `https://prod.<appid>.amplifyapp.com` (o `<appid>` aparece no console do Amplify; `prod` é a branch publicada). O primeiro build para de propósito, porque ainda não há variáveis. Logo depois, desligue o build automático do app.
 2. Crie a stack de CD do prod com esse domínio no `AllowedOrigin` (veja "Criar a stack de CD do prod").
 3. Rode a esteira (veja "Primeira execução no prod").
 4. Leia as saídas da stack do app: `ApiUrl`, `UserPoolId` e `UserPoolClientId`.
@@ -652,9 +652,9 @@ O `AllowedOrigin` do prod precisa do domínio do app do Amplify do prod, e o fro
      --query "Stacks[0].Outputs[].[OutputKey,OutputValue]" --output table
    ```
 
-5. Configure com elas as variáveis do app do Amplify do prod (as mesmas da tabela de `frontend/AMPLIFY.md`) e publique o front.
+5. Configure com elas as variáveis do app do Amplify do prod (as mesmas da tabela de `frontend/AMPLIFY.md`) e publique o front, com o mesmo commit que acabou de subir no backend.
 
-O `frontend/AMPLIFY.md` é só do dev; o passo a passo do Amplify no prod virá numa etapa do front.
+O passo a passo do Amplify nos itens 1 e 5 está em [`frontend/AMPLIFY.md`, na parte do prod](../frontend/AMPLIFY.md#app-do-prod). A esteira não usa a branch `prod`: ela continua no `main`, com o commit escolhido.
 
 ### Criar a stack de CD do prod
 
@@ -668,7 +668,7 @@ São os passos 2 e 3 de "Criar a stack de CD" e "Concluir a conexão no console"
     {"ParameterKey": "AppStackName", "ParameterValue": "tomiyama-prod"},
     {"ParameterKey": "Environment", "ParameterValue": "prod"},
     {"ParameterKey": "AdminEmail", "ParameterValue": "voce@example.com"},
-    {"ParameterKey": "AllowedOrigin", "ParameterValue": "https://main.<appid>.amplifyapp.com"},
+    {"ParameterKey": "AllowedOrigin", "ParameterValue": "https://prod.<appid>.amplifyapp.com"},
     {"ParameterKey": "BudgetLimitUsd", "ParameterValue": "5"}
   ]
   ```
@@ -804,7 +804,7 @@ Valem no prod, com os nomes da tabela: "Rodar escolhendo o commit", "Confira as 
 
    ```bash
    API_URL="<saída ApiUrl da tomiyama-prod>"
-   ORIGIN="https://main.<appid>.amplifyapp.com"
+   ORIGIN="https://prod.<appid>.amplifyapp.com"
    curl -s -o /dev/null -w "%{http_code}\n" "$API_URL/belts"
    curl -s -i -X OPTIONS "$API_URL/belts" -H "Origin: $ORIGIN" \
      -H "Access-Control-Request-Method: GET" -H "Access-Control-Request-Headers: authorization" \
@@ -814,7 +814,7 @@ Valem no prod, com os nomes da tabela: "Rodar escolhendo o commit", "Confira as 
      | grep -i "^access-control-allow-origin"
    ```
 
-   No primeiro, o esperado é `401`, porque toda rota pede o token do Cognito e o autorizador JWT da API recusa o pedido sem token antes da função; isso ainda não foi visto no prod, e, se vier outro código, investigue antes de seguir. O segundo deve mostrar `access-control-allow-origin: https://main.<appid>.amplifyapp.com`, o domínio do prod. No terceiro, o esperado é que não apareça nada, porque o front local não está no CORS do prod; isso também não foi visto no prod, e, se aparecer o cabeçalho, confira o `AllowedOrigin` da stack.
+   No primeiro, o esperado é `401`, porque toda rota pede o token do Cognito e o autorizador JWT da API recusa o pedido sem token antes da função; isso ainda não foi visto no prod, e, se vier outro código, investigue antes de seguir. O segundo deve mostrar `access-control-allow-origin: https://prod.<appid>.amplifyapp.com`, o domínio do prod. No terceiro, o esperado é que não apareça nada, porque o front local não está no CORS do prod; isso também não foi visto no prod, e, se aparecer o cabeçalho, confira o `AllowedOrigin` da stack.
 3. **PITR.** O template liga o PITR nas 7 tabelas do prod (`PointInTimeRecoveryEnabled` com a condição `IsProd`). Para conferir (o `\r` sai como em "Implantar o limite de permissões"):
 
    ```bash
@@ -847,7 +847,15 @@ Valem no prod, com os nomes da tabela: "Rodar escolhendo o commit", "Confira as 
     --query "Changes[].ResourceChange.[Action,LogicalResourceId,Replacement]" --output table
   ```
 
-- Um commit que só mexe no front não muda a stack (veja "Quando não há mudanças").
+- **Um commit que só mexe no front** não muda a stack, e a execução não termina bem: ou ela falha no change set, ou para na aprovação, que você rejeita (veja "Quando não há mudanças"). Isso não impede de publicar o front. Confira que o `Build` passou e que o change set não tem mudanças: o `Status` tem de ser `FAILED`, e o motivo, a falta de mudanças. Com qualquer outro motivo, não publique.
+
+  ```bash
+  aws cloudformation describe-change-set --stack-name tomiyama-prod --change-set-name codepipeline-changeset \
+    --region us-east-2 --profile tomiyama-prod --no-paginate \
+    --query "{Status: Status, StatusReason: StatusReason}" --output table
+  ```
+
+- Depois que a execução terminar bem, ou parar só por falta de mudanças, publique o front do prod com o mesmo commit ([`frontend/AMPLIFY.md`, na parte do prod](../frontend/AMPLIFY.md#publicar)).
 
 ## Itens de exame (Apêndice A)
 

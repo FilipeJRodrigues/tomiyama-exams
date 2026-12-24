@@ -249,8 +249,64 @@ def test_readme_prod_cd_parameters_are_the_prod_ones() -> None:
     assert parameters["AppStackName"] == APP_STACK
     assert parameters["Environment"] == "prod"
     assert parameters["AdminEmail"].endswith("@example.com")  # never a real address
-    assert origins == ["https://main.<appid>.amplifyapp.com"]
+    assert origins == ["https://prod.<appid>.amplifyapp.com"]
     assert "localhost" not in parameters["AllowedOrigin"]
+
+
+def test_readme_prod_front_is_published_from_the_prod_branch() -> None:
+    """Card #249 (decision of 2026-12-24): the prod front is built from the git branch
+    ``prod``, so its Amplify domain starts with ``prod.``. An AllowedOrigin with the
+    ``main.`` of the dev app would pass every rule of the template and break the login."""
+    section = _section()
+    dev_origin, prod_origin = _table(_subsection("Dev e prod lado a lado"))[
+        "Parâmetro `AllowedOrigin`"
+    ]
+    order = _flat(_subsection("Ordem com o front do prod"))
+    cors = _readme().split("\n### CORS e Amplify\n", 1)[1].split("\n### ", 1)[0]
+    (cors_prod,) = [line for line in cors.splitlines() if line.startswith("- **prod:**")]
+
+    assert "https://main.<appid>.amplifyapp.com" in dev_origin
+    assert "https://prod.<appid>.amplifyapp.com" in prod_origin
+    assert "https://prod.<appid>.amplifyapp.com" in cors_prod
+    # The only main domain of the section is the dev's, in the table.
+    assert section.count("https://main.<appid>") == 1
+    assert "https://prod.<appid>.amplifyapp.com" in order
+    assert order.index("Crie a branch `prod`") < order.index("Crie o app do Amplify do prod")
+    assert "../frontend/AMPLIFY.md#app-do-prod" in order
+    assert "virá numa etapa do front" not in section
+    assert "no commit da primeira execução" in order
+    assert "com o mesmo commit que acabou de subir no backend" in order
+    assert "A esteira não usa a branch `prod`" in order
+    app_row = _table(_subsection("Dev e prod lado a lado"))["App do Amplify"]
+    assert "publica a branch `prod`" in app_row[1]
+
+
+def test_readme_dev_and_prod_origins_never_swap_branches() -> None:
+    """Outside the prod, the Amplify domain is the dev's (``main.``); in the prod smoke
+    test, the origin and the expected header are the prod's (card #249)."""
+    cors = _readme().split("\n### CORS e Amplify\n", 1)[1].split("\n### ", 1)[0]
+    (cors_dev,) = [line for line in cors.splitlines() if line.startswith("- **dev:**")]
+    smoke = _subsection("Depois do primeiro deploy do prod")
+    amplify = r"https://[^\s\"`,]*amplifyapp\.com"
+
+    assert re.findall(amplify, cors_dev) == ["https://main.<appid>.amplifyapp.com"]
+    assert re.findall(amplify, _dev_parameters()["AllowedOrigin"]) == [
+        "https://main.<appid>.amplifyapp.com"
+    ]
+    assert re.findall(amplify, smoke) == ["https://prod.<appid>.amplifyapp.com"] * 2
+
+
+def test_readme_links_to_the_amplify_guide_reach_a_heading() -> None:
+    guide = (ROOT / "frontend" / "AMPLIFY.md").read_text(encoding="utf-8")
+    prose = re.sub(r"^[ \t]*```.*?^[ \t]*```", "", guide, flags=re.S | re.M)
+    slugs = {
+        re.sub(r"[^\w\s-]", "", title.strip().lower()).replace(" ", "-")
+        for title in re.findall(r"^#{1,6} (.+)$", prose, flags=re.M)
+    }
+    anchors = re.findall(r"\(\.\./frontend/AMPLIFY\.md#([^)]+)\)", _readme())
+
+    assert len(anchors) >= 3
+    assert set(anchors) <= slugs, set(anchors) - slugs
 
 
 def test_readme_prod_cd_parameters_reach_the_app_and_pass_its_prod_rule(

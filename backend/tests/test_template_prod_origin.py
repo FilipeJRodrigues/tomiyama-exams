@@ -262,6 +262,13 @@ def test_template_prod_origin_bars_the_local_origins_of_the_front(barred: list[s
     assert set(barred) == expected
 
 
+def test_template_origin_description_gives_the_prod_domain(template: dict[str, Any]) -> None:
+    """The prod front is published from the ``prod`` branch (#249)."""
+    description = template["Parameters"]["AllowedOrigin"]["Description"]
+
+    assert "no prod, só o domínio do Amplify (https://prod.<appid>.amplifyapp.com)" in description
+
+
 def test_template_prod_origin_message_is_actionable_in_portuguese(
     rule: dict[str, Any], barred: list[str]
 ) -> None:
@@ -269,7 +276,7 @@ def test_template_prod_origin_message_is_actionable_in_portuguese(
 
     assert message.startswith("No prod, o AllowedOrigin não pode ter http://localhost")
     assert "domínio do Amplify" in message
-    assert "https://main.<appid>.amplifyapp.com" in message
+    assert "https://prod.<appid>.amplifyapp.com" in message  # the prod branch (#249)
     # Says why a deploy that left the parameter out fails.
     assert "padrão" in message
     assert "http://localhost:5173" in message
