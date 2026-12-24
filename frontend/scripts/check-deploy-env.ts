@@ -14,7 +14,8 @@ if (problems.length > 0) {
     [
       'Build de produção interrompido: a configuração do site não está pronta para publicar.',
       ...problems.map((problem) => `- ${problem}`),
-      'Corrija as variáveis em Hosting > Environment variables no console do Amplify (guia em frontend/AMPLIFY.md) e rode o build de novo.',
+      'Corrija as variáveis em Hosting > Environment variables no console do Amplify e publique de novo (guia em frontend/AMPLIFY.md; no prod, com o mesmo commit do backend).',
+      'No app do prod, o primeiro build, logo ao criar o app, para aqui de propósito: as variáveis só existem depois do deploy do backend do prod.',
       '',
     ].join('\n'),
   );
