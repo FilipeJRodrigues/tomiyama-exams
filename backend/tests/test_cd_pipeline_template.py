@@ -296,7 +296,7 @@ def test_change_set_parameters_cover_the_app_template(
     assert len(json.dumps(overrides)) < 1024  # 1 KB limit of ParameterOverrides
 
 
-# The five values at their longest (see the MaxLength comment of AllowedOrigin).
+# The six values at their longest (see the MaxLength comment of AllowedOrigin).
 # BudgetLimitUsd is bounded by its AllowedPattern: 7 integer digits, a point and
 # 2 decimals, 10 characters. The ARN of the function boundary (#179) grows with
 # AppStackName (its AllowedPattern: up to 25 characters) and the partition
@@ -314,9 +314,9 @@ def test_parameter_overrides_fit_codepipeline_with_the_longest_values(cd: dict[s
     """CodePipeline takes at most 1,000 characters in an action configuration value
     (quotas) and 1 KB in the ParameterOverrides JSON (CloudFormation action
     reference). MaxLength on AdminEmail (254, the longest address SMTP carries) and
-    on AllowedOrigin, the AllowedPattern of BudgetLimitUsd (10 characters) and the
-    AllowedPattern of AppStackName (the ARN of the function boundary, #179) keep the
-    resolved JSON under both, whatever the stack gets."""
+    on AllowedOrigin and EmailDomain (#246), the AllowedPattern of BudgetLimitUsd (10
+    characters) and the AllowedPattern of AppStackName (the ARN of the function
+    boundary, #179) keep the resolved JSON under both, whatever the stack gets."""
     email_pattern = cd["Parameters"]["AdminEmail"]["AllowedPattern"]
     origin_pattern = cd["Parameters"]["AllowedOrigin"]["AllowedPattern"]
     budget_pattern = cd["Parameters"]["BudgetLimitUsd"]["AllowedPattern"]
@@ -324,6 +324,7 @@ def test_parameter_overrides_fit_codepipeline_with_the_longest_values(cd: dict[s
     domain = "@example.com"
     email = _longest(cd, "AdminEmail", "a")[: -len(domain)] + domain
     origins = _longest(cd, "AllowedOrigin", "http://localhost:5173,")
+    email_domain = _longest(cd, "EmailDomain", "a")[: -len(".com")] + ".com"
     app_stack = "t" * 25
     resolver = Resolver(cd)
     resolver.values.update(
@@ -334,6 +335,7 @@ def test_parameter_overrides_fit_codepipeline_with_the_longest_values(cd: dict[s
             "AdminEmail": email,
             "AllowedOrigin": origins,
             "BudgetLimitUsd": LONGEST_BUDGET,
+            "EmailDomain": email_domain,
         }
     )
     text = resolver.resolve(_flat_actions(cd)[2]["Configuration"]["ParameterOverrides"])
@@ -344,11 +346,14 @@ def test_parameter_overrides_fit_codepipeline_with_the_longest_values(cd: dict[s
     assert len(origins) == int(cd["Parameters"]["AllowedOrigin"]["MaxLength"])
     assert re.fullmatch(origin_pattern, origins)
     assert len(LONGEST_BUDGET) == 10 and re.fullmatch(budget_pattern, LONGEST_BUDGET)
+    assert len(email_domain) == int(cd["Parameters"]["EmailDomain"]["MaxLength"])
+    assert re.fullmatch(cd["Parameters"]["EmailDomain"]["AllowedPattern"], email_domain)
     assert len(app_stack) == 25 and re.fullmatch(stack_pattern, app_stack)
     assert not re.fullmatch(stack_pattern, app_stack + "t")  # 25 is the longest
     assert boundary.startswith(f"arn:{LONGEST_PARTITION}:iam::") and app_stack in boundary
     assert json.loads(text)["AllowedOrigin"] == origins
     assert json.loads(text)["BudgetLimitUsd"] == LONGEST_BUDGET
+    assert json.loads(text)["EmailDomain"] == email_domain
     assert len(text) <= 1000, len(text)
     assert len(text.encode("utf-8")) <= 1024
 
@@ -689,7 +694,11 @@ def test_execution_role_iam_actions_stay_in_the_app_prefix(cd: dict[str, Any]) -
     iam_statements = [
         s
         for s in _statements(cd, EXECUTION_ROLE)
-        if s["Effect"] == "Allow" and any(a.startswith("iam:") for a in _as_list(s["Action"]))
+        if s["Effect"] == "Allow"
+        and any(a.startswith("iam:") for a in _as_list(s["Action"]))
+        # The service-linked role of the Cognito e-mail (#246) has its own exact ARN,
+        # checked in tests/test_email_ses_prod.py.
+        and _as_list(s["Action"]) != ["iam:CreateServiceLinkedRole"]
     ]
     pass_role = [s for s in iam_statements if "iam:PassRole" in _as_list(s["Action"])]
     attach = [s for s in iam_statements if "iam:AttachRolePolicy" in _as_list(s["Action"])]
