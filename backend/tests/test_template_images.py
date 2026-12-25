@@ -62,15 +62,21 @@ def test_rn012_images_bucket_is_private_and_encrypted(template: dict[str, Any]) 
     } & set(properties)
 
 
-@pytest.mark.parametrize(("is_prod", "expected"), [(False, "Delete"), (True, "Retain")])
+@pytest.mark.parametrize(
+    ("is_prod", "expected"),
+    [
+        (False, {"DeletionPolicy": "Delete", "UpdateReplacePolicy": "Delete"}),
+        (True, {"DeletionPolicy": "RetainExceptOnCreate", "UpdateReplacePolicy": "Retain"}),
+    ],
+)
 def test_rn012_images_bucket_follows_the_tables_retention(
-    template: dict[str, Any], is_prod: bool, expected: str
+    template: dict[str, Any], is_prod: bool, expected: dict[str, str]
 ) -> None:
     bucket = _bucket(template)
-    for policy in ("DeletionPolicy", "UpdateReplacePolicy"):
+    for policy, value in expected.items():
         condition, prod, dev = bucket[policy]["Fn::If"]
         assert condition == "IsProd"
-        assert (prod if is_prod else dev) == expected, policy
+        assert (prod if is_prod else dev) == value, policy
 
 
 def test_rn012_images_bucket_denies_requests_without_tls(template: dict[str, Any]) -> None:

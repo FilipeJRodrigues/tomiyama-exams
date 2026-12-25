@@ -149,9 +149,15 @@ def test_language_extensions_runs_before_sam(template: dict[str, Any]) -> None:
     assert template["Transform"] == ["AWS::LanguageExtensions", "AWS::Serverless-2016-10-31"]
 
 
-@pytest.mark.parametrize(("environment", "expected"), [("dev", "Delete"), ("prod", "Retain")])
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [
+        ("dev", {"DeletionPolicy": "Delete", "UpdateReplacePolicy": "Delete"}),
+        ("prod", {"DeletionPolicy": "RetainExceptOnCreate", "UpdateReplacePolicy": "Retain"}),
+    ],
+)
 def test_tables_are_deleted_in_dev_and_retained_in_prod(
-    template: dict[str, Any], environment: str, expected: str
+    template: dict[str, Any], environment: str, expected: dict[str, str]
 ) -> None:
     tables = {
         name: resource
@@ -161,9 +167,34 @@ def test_tables_are_deleted_in_dev_and_retained_in_prod(
 
     assert len(tables) == 7
     for name, resource in tables.items():
-        for policy in ("DeletionPolicy", "UpdateReplacePolicy"):
+        for policy, value in expected.items():
             resolved = _resolve_if(resource[policy], is_prod=environment == "prod")
-            assert resolved == expected, (name, policy)
+            assert resolved == value, (name, policy)
+
+
+def test_only_the_tables_and_the_images_bucket_use_retain_except_on_create(
+    template: dict[str, Any],
+) -> None:
+    """Card #247: a failed first deploy of prod deletes the tables and the bucket it has
+    just created. The Cognito pool stays out (its DeletionProtection refuses the delete),
+    and UpdateReplacePolicy does not accept the value."""
+    users: dict[str, set[str]] = {"DeletionPolicy": set(), "UpdateReplacePolicy": set()}
+    for name, resource in template["Resources"].items():
+        for policy, names in users.items():
+            if "RetainExceptOnCreate" in str(resource.get(policy)):
+                names.add(name)
+
+    assert users["DeletionPolicy"] == {
+        "BeltsTable",
+        "StudentsTable",
+        "ExamsTable",
+        "RequirementsTable",
+        "EventsTable",
+        "AnswersTable",
+        "SettingsTable",
+        "ImagesBucket",
+    }
+    assert users["UpdateReplacePolicy"] == set()
 
 
 def _route(function: dict[str, Any]) -> tuple[str, str]:
