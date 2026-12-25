@@ -50,6 +50,24 @@ Parameters:
     Description: >-
       ARN do limite de permissões (permissions boundary) dos papéis das funções; a esteira passa o
       da stack de CD (saída FunctionPermissionsBoundaryArn). Vazio, os papéis ficam sem limite.
+  # Sender domain of the Cognito e-mails (#246), prod only. Outside prod it is
+  # ignored (condition SendsEmailWithSes), not refused by a rule: dev keeps the
+  # default sending whatever the value, so there is nothing to protect, and a
+  # failed rule only shows up in the execution, after the approval (see Rules).
+  # The SES identity is verified by hand first, with the account out of the SES
+  # sandbox: "E-mails do prod pelo Amazon SES" in backend/README.md. MaxLength
+  # as in infra/cd-pipeline.yaml, which has to fit the value in a JSON.
+  EmailDomain:
+    Type: String
+    Default: ""
+    AllowedPattern: '^(([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9])?$'
+    MaxLength: 64
+    ConstraintDescription: >-
+      vazio, ou um domínio em minúsculas com até 64 caracteres (exemplo.com.br), sem https://,
+      sem @, sem barra e sem espaços.
+    Description: >-
+      Domínio verificado no Amazon SES que envia os e-mails do Cognito no prod
+      (nao-responda@<domínio>). Vazio, vale o envio padrão do Cognito. Fora do prod é ignorado.
 
 Rules:
   # No local front in the prod CORS (#130). AllowedPattern takes http://localhost
@@ -90,6 +108,9 @@ Rules:
 Conditions:
   IsProd: !Equals [!Ref Environment, prod]
   HasFunctionPermissionsBoundary: !Not [!Equals [!Ref FunctionPermissionsBoundary, ""]]
+  SendsEmailWithSes: !And
+    - !Condition IsProd
+    - !Not [!Equals [!Ref EmailDomain, ""]]
 
 Mappings:
   # Settings per environment.
@@ -494,6 +515,21 @@ Resources:
       UsernameConfiguration:
         CaseSensitive: false
       AutoVerifiedAttributes: [email]
+      # Prod with EmailDomain: Cognito sends through SES, from the verified domain
+      # (#246). SourceArn is the identity of the domain, in this account and Region.
+      # Prod without it: the default sending, written out, so that emptying
+      # EmailDomain asks for the way back instead of only dropping the property
+      # (what the update does with a dropped one was not tried on AWS). Dev has no
+      # property, as before.
+      EmailConfiguration: !If
+        - SendsEmailWithSes
+        - EmailSendingAccount: DEVELOPER
+          SourceArn: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${EmailDomain}
+          From: !Sub Tomiyama <nao-responda@${EmailDomain}>
+        - !If
+          - IsProd
+          - EmailSendingAccount: COGNITO_DEFAULT
+          - !Ref AWS::NoValue
       AccountRecoverySetting:
         RecoveryMechanisms:
           - Name: verified_email

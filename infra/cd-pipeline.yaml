@@ -47,14 +47,15 @@ Parameters:
     # ParameterOverrides JSON, and the app accepts only lowercase ASCII origins.
     AllowedPattern: "^[a-z0-9:/.,-]+$"
     # ParameterOverrides: at most 1,000 characters (CodePipeline quotas) and 1 KB
-    # (CloudFormation action reference). Longest JSON: 115 fixed + Environment 4
+    # (CloudFormation action reference). Longest JSON: 134 fixed + Environment 4
     # + AdminEmail 254 (no real address passes 254 octets) + BudgetLimitUsd 10 +
-    # AllowedOrigin 500 + FunctionPermissionsBoundary 89 ("arn:" + partition, up
-    # to 10 + ":iam::" + account 12 + ":policy/cd/cd-" + AppStackName, up to 25 +
-    # "-function-boundary") = 972 characters and bytes. It was 600 before #179.
-    MaxLength: 500
+    # AllowedOrigin 400 + EmailDomain 64 + FunctionPermissionsBoundary 89 ("arn:" +
+    # partition, up to 10 + ":iam::" + account 12 + ":policy/cd/cd-" + AppStackName,
+    # up to 25 + "-function-boundary") = 955 characters and bytes. It was 600
+    # before #179 and 500 before #246.
+    MaxLength: 400
     ConstraintDescription: >-
-      origens separadas por vírgula, sem espaços, até 500 caracteres: letras minúsculas,
+      origens separadas por vírgula, sem espaços, até 400 caracteres: letras minúsculas,
       números e os caracteres : / . , -
     Description: Parâmetro AllowedOrigin da stack do app (origens separadas por vírgula, sem espaços).
   BudgetLimitUsd:
@@ -67,6 +68,19 @@ Parameters:
       valor em dólares com até 7 dígitos inteiros e até 2 casas decimais, separadas por ponto
       (exemplos: 1, 12.5), sem sinal nem notação científica.
     Description: Parâmetro BudgetLimitUsd da stack do app.
+  # Same limits as in infra/template.yaml. Empty by default: a CD stack that
+  # already exists updates without it in its parameter file.
+  EmailDomain:
+    Type: String
+    Default: ""
+    AllowedPattern: '^(([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9])?$'
+    MaxLength: 64
+    ConstraintDescription: >-
+      vazio, ou um domínio em minúsculas com até 64 caracteres (exemplo.com.br), sem https://,
+      sem @, sem barra e sem espaços.
+    Description: >-
+      Parâmetro EmailDomain da stack do app, só para o prod: preencha depois de verificar o
+      domínio no SES e sair do sandbox (README, "E-mails do prod pelo Amazon SES").
   RepositoryId:
     Type: String
     Default: FilipeJRodrigues/tomiyama-exams
@@ -751,6 +765,16 @@ Resources:
               - cognito-idp:AdminListGroupsForUser
               - cognito-idp:AdminRemoveUserFromGroup
             Resource: !Sub arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
+          # Cognito creates this role with the caller's credentials when the pool
+          # starts to send through SES (EmailDomain, #246). Its policy and trust are
+          # AWS's: only the e-mail service of Cognito uses it. No ses: action needed.
+          - Sid: CognitoEmailServiceLinkedRole
+            Effect: Allow
+            Action: iam:CreateServiceLinkedRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/email.cognito-idp.amazonaws.com/AWSServiceRoleForAmazonCognitoIdpEmailService
+            Condition:
+              StringEquals:
+                iam:AWSServiceName: email.cognito-idp.amazonaws.com
           # Serverless::HttpApi (ApiGatewayV2 Api and Stage); API ids are random.
           - Sid: HttpApi
             Effect: Allow
@@ -934,7 +958,8 @@ Resources:
                 ParameterOverrides: !Sub >-
                   {"Environment": "${Environment}", "AdminEmail": "${AdminEmail}",
                   "AllowedOrigin": "${AllowedOrigin}", "BudgetLimitUsd": "${BudgetLimitUsd}",
-                  "FunctionPermissionsBoundary": "${FunctionBoundaryPolicy}"}
+                  "FunctionPermissionsBoundary": "${FunctionBoundaryPolicy}",
+                  "EmailDomain": "${EmailDomain}"}
               InputArtifacts:
                 - Name: BuildOutput
               RunOrder: 1

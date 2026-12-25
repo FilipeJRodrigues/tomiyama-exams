@@ -48,7 +48,9 @@ BOUNDED_ACTIONS = (
 )
 # What the execution role may do on a function role without the boundary condition:
 # reads, and changes that grant nothing (a role of a deploy before #179 still has to
-# lose a policy or be deleted). PassRole has no iam:PermissionsBoundary key.
+# lose a policy or be deleted). PassRole has no iam:PermissionsBoundary key. The
+# service-linked role of the Cognito e-mail (#246) is not a function role: AWS sets
+# its policy and trust (its exact ARN is checked in tests/test_email_ses_prod.py).
 UNBOUNDED_ACTIONS = {
     "iam:deleterole",
     "iam:getrole",
@@ -63,6 +65,7 @@ UNBOUNDED_ACTIONS = {
     "iam:listattachedrolepolicies",
     "iam:detachrolepolicy",
     "iam:passrole",
+    "iam:createservicelinkedrole",
 }
 POLICY_CHANGES = (
     "iam:CreatePolicy",
