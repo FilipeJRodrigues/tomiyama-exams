@@ -20,6 +20,8 @@ O front (`frontend/`) é publicado pelo AWS Amplify Hosting, com HTTPS e CDN, em
 
 Antes de começar, faça o deploy da stack `tomiyama-dev` (veja [`backend/README.md`](../backend/README.md)) e anote as saídas `ApiUrl`, `UserPoolId` e `UserPoolClientId`. Elas ficam no console do CloudFormation, na stack `tomiyama-dev`, aba **Outputs**, ou saem com `aws cloudformation describe-stacks --stack-name tomiyama-dev --region us-east-2 --profile tomiyama --query "Stacks[0].Outputs"`.
 
+Os blocos de comando desta parte são de bash: no Windows, rode-os no Git Bash; no Linux e no macOS, no `bash`. No PowerShell, a quebra de linha com `\` não funciona.
+
 1. **Região.** No console do Amplify, escolha a região **us-east-2**, a mesma da stack `tomiyama-dev`.
 2. **Repositório.** **Create new app** → **GitHub**. Na autorização do GitHub, instale o app do Amplify só no repositório `FilipeJRodrigues/tomiyama-exams` (**Only select repositories**), não em todos.
 3. **Branch e monorepo.** Escolha a branch `main`, marque **My app is a monorepo** e informe a pasta `frontend`. O console cria a variável `AMPLIFY_MONOREPO_APP_ROOT=frontend`, que precisa bater com o `appRoot` do `amplify.yml`.
@@ -83,6 +85,8 @@ O build automático do app do dev está desligado desde 2026-11-12, por decisão
 ## App do prod
 
 Esta parte diz só o que muda no prod; os passos estão na parte do dev, citados em cada item. **Todo comando do prod está escrito aqui por inteiro, com `--region us-east-2 --profile tomiyama-prod`.** Não copie um comando da parte do dev trocando só o que parece mudar: com o perfil `tomiyama`, ele age no projeto do dev. A ordem com o backend do prod está em [`backend/README.md`, "Ordem com o front do prod"](../backend/README.md#ordem-com-o-front-do-prod): criar a branch `prod`, criar o app para saber o domínio, criar a stack de CD do prod com esse domínio, rodar a esteira, ler as saídas da `tomiyama-prod`, e só então configurar as variáveis e publicar. Nada daqui roda sem o ok do responsável.
+
+**Os blocos de comando desta parte são de bash:** no Windows, rode-os no Git Bash; no Linux e no macOS, no `bash`. No PowerShell, vários deles dão erro de sintaxe, entre eles os de mover a branch, publicar e voltar uma versão.
 
 ### Antes de começar
 
@@ -183,6 +187,8 @@ Têm de aparecer as 4 da tabela e o `AMPLIFY_MONOREPO_APP_ROOT` com `frontend`. 
 
 Publique sempre o **mesmo commit** que acabou de subir no backend do prod pela esteira, depois que a execução terminou bem (veja "Primeira execução no prod" e "Deploys seguintes no prod", no backend): o SHA completo, de 40 caracteres, que você passou ao `start-pipeline-execution` do prod. Num commit que só mexe no front, a execução não termina bem, e isso é o esperado: veja antes "Versões seguintes".
 
+**Os blocos usados aqui são de bash:** no Windows, rode-os no Git Bash, não no PowerShell.
+
 1. Confira, com o `get-branch` de "Desligar o build automático", que ele continua `false`.
 2. Ponha a branch `prod` nesse commit, com o bloco de "A branch `prod`".
 3. Rode o bloco abaixo, na raiz do repositório. Ele só começa o job se a branch `prod`, no GitHub, estiver no commit pedido. Os blocos de "Acompanhar o build" e de "Conferir o commit publicado" usam o `APP_ID`, o `SHA` e o `JOB_ID` daqui, então rode todos no mesmo terminal:
@@ -276,7 +282,7 @@ Cada versão segue esta ordem, com o mesmo commit da linha principal do `main`:
 2. **Depois, o backend do prod**, pela esteira do prod ([`backend/README.md`, "Deploys seguintes no prod"](../backend/README.md#deploys-seguintes-no-prod)).
 3. **Só então, o front do prod:** a branch `prod` vai para o mesmo commit, e o job publica ("Publicar"), conferido como acima.
 
-Um commit só de front também passa pela esteira do prod, antes do front: o change set dele não tem mudanças, e nada muda na stack (veja [`backend/README.md`, "Quando não há mudanças"](../backend/README.md#quando-não-há-mudanças)). Por isso, a execução não termina bem: ou ela falha no change set, ou para na aprovação, que você rejeita. Confirme que o motivo é só a falta de mudanças, com o comando de [`backend/README.md`, "Deploys seguintes no prod"](../backend/README.md#deploys-seguintes-no-prod), e então publique o front com esse commit. Com qualquer outro motivo, não publique.
+Um commit só de front também passa pela esteira do prod, antes do front: o change set dele não tem mudanças, e nada muda na stack (veja [`backend/README.md`, "Quando não há mudanças"](../backend/README.md#quando-não-há-mudanças)). Por isso, a execução não termina bem: ou ela falha no change set, ou para na aprovação, que você rejeita. Antes de publicar o front com esse commit, confirme duas coisas, como em [`backend/README.md`, "Deploys seguintes no prod"](../backend/README.md#deploys-seguintes-no-prod): o `Build` da esteira do prod passou nessa execução, e o motivo é só a falta de mudanças no change set dessa mesma execução, não no de uma anterior. Se o `Build` falhou, ou com qualquer outro motivo, não publique.
 
 ### Voltar uma versão
 

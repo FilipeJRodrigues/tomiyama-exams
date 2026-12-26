@@ -269,6 +269,55 @@ describe('frontend/AMPLIFY.md, dev and prod apps (#249)', () => {
     }
   });
 
+  it('says, before the first block of each part, that the blocks run in Git Bash (#251)', async () => {
+    const { dev, prod } = await guideParts();
+    const NOTICE =
+      /Os blocos de comando desta parte são de bash:\**\s+no Windows, rode-os no Git Bash; no Linux e no macOS, no `bash`\./;
+    for (const [part, text] of Object.entries({ dev, prod })) {
+      const notice = text.search(NOTICE);
+      const firstBlock = text.search(/^[ \t]*```/m);
+      expect([part, notice >= 0, firstBlock > notice]).toEqual([part, true, true]);
+    }
+    // In the prod part, whoever starts there sees it before the first subsection, with the reason.
+    const opening = prod.slice(0, prod.indexOf('\n### '));
+    const [paragraph = ''] = opening.split('\n\n').filter((text) => NOTICE.test(text));
+    expect(paragraph).toMatch(
+      /No PowerShell, vários deles dão erro de sintaxe, entre eles os de mover a branch, publicar e voltar uma versão\./,
+    );
+  });
+
+  it('repeats in "Publicar" of the prod part, before its steps, that the blocks are bash (#251)', async () => {
+    // backend/README.md links straight to #publicar, past the notice that opens the prod part.
+    const { prod } = await guideParts();
+    const start = prod.indexOf('\n### Publicar\n');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const section = prod.slice(start, prod.indexOf('\n### ', start + 1));
+    const reminder = section.search(
+      /^\*\*Os blocos usados aqui são de bash:\*\* no Windows, rode-os no Git Bash, não no PowerShell\.$/m,
+    );
+    expect(reminder).toBeGreaterThanOrEqual(0);
+    // Step 1 already sends the reader to a block of another section.
+    expect(section.search(/^1\. /m)).toBeGreaterThan(reminder);
+    expect(section.search(/^[ \t]*```/m)).toBeGreaterThan(reminder);
+  });
+
+  it('publishes a front-only commit only if the Build of that same run passed (#251)', async () => {
+    const { prod } = await guideParts();
+    const start = prod.indexOf('\n### Versões seguintes\n');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const section = prod.slice(start, prod.indexOf('\n### ', start + 1)).trim();
+    const paragraphs = section.split('\n\n').filter((text) => /^Um commit só de front/.test(text));
+    expect(paragraphs).toHaveLength(1);
+    const [paragraph = ''] = paragraphs;
+    // Both conditions come before the go-ahead, and point to the backend section with the command.
+    expect(paragraph).toMatch(
+      /Antes de publicar o front com esse commit, confirme duas coisas, [^:]*\(\.\.\/backend\/README\.md#deploys-seguintes-no-prod\): o `Build` da esteira do prod passou nessa execução, e o motivo é só a falta de mudanças no change set dessa mesma execução/,
+    );
+    expect(paragraph).toMatch(/Se o `Build` falhou, ou com qualquer outro motivo, não publique\.$/);
+    // The command stays in one place, the backend README.
+    expect(prod).not.toContain('describe-change-set');
+  });
+
   it('is cited by the root README, the .env.example and the build check', async () => {
     const readme = await read('../../../README.md');
     const line = readme.split('\n').find((text) => text.includes('(frontend/AMPLIFY.md)'));
